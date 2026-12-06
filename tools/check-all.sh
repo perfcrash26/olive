@@ -39,7 +39,10 @@ full=$("$WS/scratch/olive-cemu-check.sh" out/olive/$CHK.wuhb 900 2>&1)
 out=$(echo "$full" | grep -E "OLIVE DONE|CLAIM")
 # the audio hash covers a fixed 576000 words (the old whole-run hash flaked by one 64-word chunk); ac97sta and
 # waitfast defaults since 2026-12-01 (before: 4a1ca65b over the whole run)
-check "cemu mvc2" "$out" "hash@361 0adcc758 apu b20d0719"
+# display hash@361: two values from run to run with the same binary (timing in Cemu: which of two frames is on screen
+# at vblank 361; seen 2026-12-04..06 on unchanged builds: 0adcc758 / 873172ca, the console's v361 never varies), so
+# either passes; any third value fails
+check "cemu mvc2" "$out" "hash@361 (0adcc758|873172ca) apu b20d0719"
 # JIT code-cache flushes in that run (Cemu has 16 MB, the console 32): code growth that thrashes the cache passed
 # every other gate once (batch b1x: an inline x87 commit per bail point, 0.5 fps on the console)
 run=$(echo "$full" | sed -n 's/^run: //p' | tail -1)
