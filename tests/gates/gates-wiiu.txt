@@ -1,0 +1,10 @@
+# Wii U-only gates (wiiu/olivesuite, JIT engine only): the NV2A GX2 renderer against the software renderer's frames.
+# GPU rounding differs from the software rasterizer by a unit here and there (and between Cemu, which renders with
+# the PC's GPU, and the console), so these compare with ref/ images (software renderer, tools/gate.sh shots) within
+# a tolerance instead of a hash. The suite logs a GX2DIAG line after each. On the console 4 mesh edge pixels differ
+# by up to 58 (2026-11-18): over=16 allows a few such pixels.
+# gx2diag_red has no checks: the target is cleared red before every draw (it shows blue: the clear is not swizzled),
+# so blue in its GX2DIAG line means the GPU's output reaches guest RAM.
+gx2_triangle      xbe  triangle.xbe           600   ref@30=ref/triangle.ppm tol=2 renderer=gx2
+gx2diag_red       xbe  triangle.xbe           400   renderer=gx2 gx2red=1
+gx2_mesh          xbe  mesh.xbe               1500  ref@60=ref/mesh.ppm tol=2 over=16 renderer=gx2

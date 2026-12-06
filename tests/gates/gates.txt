@@ -1,0 +1,44 @@
+# Gates (xbox/gate.h): name kind file max-million-instructions checks...
+# Every step must keep all of these passing on the PC (tools/gate.sh), in Cemu and on the console (wiiu/olivesuite).
+cpu-oracle        cpu  vectors.bin            0     fail=0
+dbgtest           xbe  dbgtest.xbe            100   exit=0 log="dbgtest: 6*7=42" log="dbgtest: DONE"
+hello             xbe  hello.xbe              6000  hash@361=d79dc0d5
+fileio            xbe  fileio.xbe             1000  fs=fileio exit=0 log="FILEIO PASS"
+winapi_drivelist  xbe  winapi_drivelist.xbe   3000  hash@120=34070085
+winapi_filefind   xbe  winapi_filefind.xbe    3000  fs=filefind hash@120=f7733c7c
+hello++           xbe  hello++.xbe            3000  hash@100=62453175
+led               xbe  led.xbe                300   log="[smc] LED mode manual" log="[smc] LED sequence GR--"
+gamma             xbe  gamma.xbe              3000  hash@100=53dd5ea1
+gamma-fade        xbe  gamma-fade.xbe         3000  hash@100=48eaa721
+sdl               xbe  sdl.xbe                3000  hash@30=c7f0f1e5
+sdl_ttf           xbe  sdl_ttf.xbe            3000  fs=sdl_ttf hash@30=b4cb5a2e
+sdl_image         xbe  sdl_image.xbe          3000  fs=sdl_image hash@100=bf2bed2b
+cpubench          xbe  cpubench.xbe           2000  exit=0 log="cpubench: crc32 e55ca831" log="cpubench: qsort 4d21e8c7" log="cpubench: imatmul 5e0a760b" log="cpubench: fmatmul e6bb1644" log="cpubench: dmath 18890521" log="cpubench: int64 5f5ad2fcd30d500f 000c1d60385106a8" log="cpubench: vm 0bf91020" log="cpubench: fib 46368" log="cpubench: strings 402a73e6" log="cpubench: mem cbd3e7be" log="cpubench: lz 55421 65536 74c387f6" log="cpubench: DONE"
+fpbench           xbe  fpbench.xbe            500   exit=0 log="fpbench: dmatmul 3d3c0845" log="fpbench: nbody 7f26ac02" log="fpbench: poly db4304e6 -3750100 bf2a6b2d" log="fpbench: misc 7ea22727 fea15da7 5fcf2f97" log="fpbench: fsw c2505645 env 1fffa20b" log="fpbench: fenv 89467abf" log="fpbench: DONE"
+smc               xbe  smc.xbe                100   fs=smc exit=0 log="smc: SMC PASS 8/8" log="smc: 000220ec 0000012c 00000022 00000022 00005a5a"
+threads           xbe  threads.xbe            500   exit=0 log="threads: shared 2719200 order 718c3de9 codes 123" log="threads: spin 0ccba7c0 88766e60 e4c23500 0b2efba0" log="threads: DONE"
+# phase C (NV2A, software renderer): pbkit pusher + software methods + clears, vertex programs, rasterizer,
+# combiners; mesh adds indexed draws, a linear texture with bilinear filtering, lighting and the depth test
+triangle          xbe  triangle.xbe           600   hash@30=b79e6acb
+mesh              xbe  mesh.xbe               1500  hash@60=79aa4dbd
+# phase D: USB OHCI + XID gamepad on port 1; buttons held from vblank 60 must show on the sample's screen
+sdl_gamecontroller xbe sdl_gamecontroller.xbe 3000 press@60=A+START+UP+RT hash@100=2fac3b85
+# phase D: AC97 PCM out plays nxdk.wav (hash = the WAV data itself, computed independently)
+xaudio            xbe  xaudio.xbe             1500  pcm@100000=e86964cf
+# microbench: one kernel per gate (D:\kernel.txt); per-gate times compare the engines on each JIT path
+mb_alu             xbe  microbench.xbe         2000  fs=mb_alu exit=0 log="microbench: alu 06274ae5"
+mb_mem             xbe  microbench.xbe         2000  fs=mb_mem exit=0 log="microbench: mem af60da54"
+mb_call            xbe  microbench.xbe         2000  fs=mb_call exit=0 log="microbench: call 8db0bf01"
+mb_switch          xbe  microbench.xbe         2000  fs=mb_switch exit=0 log="microbench: switch 2a455518"
+mb_sse             xbe  microbench.xbe         2000  fs=mb_sse exit=0 log="microbench: sse 43f9fedf"
+mb_x87             xbe  microbench.xbe         2000  fs=mb_x87 exit=0 log="microbench: x87 bf80c1fa"
+mb_rep             xbe  microbench.xbe         2000  fs=mb_rep exit=0 log="microbench: rep 000012f3"
+mb_adc             xbe  microbench.xbe         2000  fs=mb_adc exit=0 log="microbench: adc 0460a3be"
+# A/B: x87 through the C fast path instead of inline code (compare with fpbench / mb_x87 on the console)
+fpbench_c         xbe  fpbench.xbe            500   jit=c_x87 exit=0 log="fpbench: dmatmul 3d3c0845" log="fpbench: nbody 7f26ac02" log="fpbench: poly db4304e6 -3750100 bf2a6b2d" log="fpbench: misc 7ea22727 fea15da7 5fcf2f97" log="fpbench: fsw c2505645 env 1fffa20b" log="fpbench: fenv 89467abf" log="fpbench: DONE"
+mb_x87_c           xbe  microbench.xbe         2000  fs=mb_x87 jit=c_x87 exit=0 log="microbench: x87 bf80c1fa"
+# save states: the same runs saved at vblank N and finished in a fresh machine loaded from the state (xbox/savestate.cpp)
+mesh_state        xbe  mesh.xbe               1500  state@30=1 hash@60=79aa4dbd
+pad_state         xbe  sdl_gamecontroller.xbe 3000  state@40=1 press@60=A+START+UP+RT hash@100=2fac3b85
+xaudio_state      xbe  xaudio.xbe             1500  state@20=1 pcm@100000=e86964cf
+fileio_state      xbe  fileio.xbe             1000  fs=fileio state@10=1 exit=0 log="FILEIO PASS"
