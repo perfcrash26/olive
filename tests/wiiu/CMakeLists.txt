@@ -1,0 +1,20 @@
+cmake_minimum_required(VERSION 3.20)
+project(x86replay C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CONTENT_DIR "" CACHE PATH "folder holding vectors.bin (bundled as /vol/content)")
+set(ROOT ${CMAKE_CURRENT_SOURCE_DIR}/../..)
+set(SF ${ROOT}/third_party/softfloat/source)
+
+file(GLOB SF_SRC ${SF}/*.c ${SF}/8086/*.c)
+list(FILTER SF_SRC EXCLUDE REGEX "(M\\.c$|bf16|MTo|ToF128M|ToExtF80M)")
+add_library(softfloat STATIC ${SF_SRC})
+target_include_directories(softfloat PUBLIC ${ROOT}/src/cpu/softfloat_platform ${SF}/include ${SF}/8086)
+target_compile_options(softfloat PRIVATE -O2 -w)
+
+add_executable(x86replay main.cpp ../replay/replay.cpp ${ROOT}/src/common/log.cpp ${ROOT}/src/cpu/x86_decode.cpp ${ROOT}/src/cpu/x86_interp.cpp
+               ${ROOT}/src/cpu/x86_x87.cpp ${ROOT}/src/cpu/x86_sse.cpp)
+target_compile_options(x86replay PRIVATE $<$<COMPILE_LANGUAGE:CXX>:-O2 -fno-rtti -fno-exceptions -Wall>)
+target_include_directories(x86replay PRIVATE ${ROOT}/src)
+target_link_libraries(x86replay PRIVATE softfloat m)
+wut_create_rpx(x86replay)
+wut_create_wuhb(x86replay CONTENT ${CONTENT_DIR} NAME "olive x86replay" SHORTNAME "olive x86replay" AUTHOR "olive")

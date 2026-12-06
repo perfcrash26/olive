@@ -9,3 +9,8 @@
 #   gate   the gate runner and the replay engine                         -> olive_core
 cpu src/common/log
 cpu src/common/fastcopy
+cpu src/cpu/x86_decode
+cpu src/cpu/x86_interp
+cpu src/cpu/x86_x87
+cpu src/cpu/x86_sse
+gate tests/replay/replay
