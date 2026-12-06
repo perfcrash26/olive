@@ -62,6 +62,11 @@ results and the same instruction counts. The gates compare both engines bit for 
   and helpers that need an exact count get it (`exact_budget`), so instruction counts match the interpreter.
 - **Exits.** `EXIT_DISPATCH` (look up the next block), `EXIT_FAULT` (`c.fault` set; the faulting instruction counts
   as executed), `EXIT_BUDGET`. Linked blocks branch to each other directly. `Jit::drop` unlinks them.
+- **Superblocks.** A block follows `jmp rel` (up to 4 times) and, for the x87 compare idiom (`fnstsw ax; test ah,
+  imm8` or `sahf`, then a jcc), the jcc in its probed direction (`Item::side`): the other direction is a side exit
+  that stores the flag record, commits a block run and leaves through a linkable exit. A block ending in such a jcc
+  first counts both directions (`Block::probe`); after 32 executions `Jit::run` records the direction (`jcc_pred_`)
+  and drops the block so it is recompiled through it (marker `nocmpfollow` off).
 - **Native routines** are guarded: a routine runs as host code only when its entry address and first bytes match,
   and it reports 0 (nothing changed, the guest code runs) when a guard fails. The JIT holds no routine and no guest
   address: the routines are in `src/hle` (library and title natives) and the running title's profile installs them

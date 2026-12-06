@@ -78,7 +78,7 @@ profile's default bits. Stats slots are the bit positions (`APISKIP` line, by en
 | title | id | natives (default on) | default off | API skips |
 |---|---|---|---|---|
 | MvC2 | 43430007 | matmul4, svsc4, transpose4 (d3d), xg_dq, xg_wd (xg) | mv.batch2 (7), mv.setvs | svs (bit 4), 287ee0-same (bit 256), both default; ceilings drawA, drawB, 287ee0, svs-ceiling |
-| Halo | 4d530004 | xgcopy64 (xgcopy), hsearch, hmat, hfrustum (halo) | halo.setrs (2), bink (4, not exact) | setrs (1), texstage (2), ceiling halodraw (128) |
+| Halo | 4d530004 | xgcopy64 (xgcopy), hsearch, hmat, hfrustum (halo), crt_floor (crt) | halo.setrs (2), bink (4, not exact) | setrs (1), texstage (2), ceiling halodraw (128) |
 
 ## Next (the interfaces are ready for these)
 
