@@ -554,6 +554,8 @@ struct Compiler {
         uint8_t need_full = 0, need_empty = 0, load = 0;
         bool c1_pair = false, has_mem = false, mem_ss = false, any = false;
         bool cc_set = false;    // a compare ran: C3 C2 C0 are in the context slot (CTX_X87 + 100)
+        bool rc_dep = false;    // a form whose result depends on the rounding control / precision (arithmetic, m32 stores,
+                                // fist, fild m64): the entry needs the standard control word; else masked exceptions do
         uint32_t fop = 0, fip = 0;
         // lean block runs (x87_lean, comp_x87.cpp): each value FPR's range, nonzero values only (a value may always be
         // zero): 2^lo <= |v| <= 2^hi, v a multiple of 2^q. Default: any normal double (a preloaded register)

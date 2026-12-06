@@ -76,6 +76,11 @@ int Compiler::x87_run_step(const Item &it, X87Model &m, X87RunCold *rc, size_t i
     int kind = x87_run_kind(in, k, pop);
     if (kind == XR_NONE && m.block() && j.x87_cover) kind = x87_cover_kind(in, k, pop);
     if (kind == XR_NONE) return 0;
+    // RC / PC independent forms (exact loads, double stores of run values, moves, sign, compares, fnstsw): a run of only
+    // these enters with any rounding control and precision (MSVC floor / ceil switch RC around them)
+    if (kind == XR_ST32 || kind == XR_AR32 || kind == XR_AR64 || kind == XR_ARREG || kind == XR_FILD64 || kind == XR_FIST16 ||
+        kind == XR_FIST32 || kind == XR_FIST64)
+        m.rc_dep = true;
     const size_t bi = rc ? rc->bails.size() : 0;
     if (rc) rc->bails.push_back({m, idx, {}});
     auto bail_br = [&](uint32_t *p) { rc->bails[bi].br.push_back(p); };
@@ -621,8 +626,8 @@ int Compiler::x87_run_step(const Item &it, X87Model &m, X87RunCold *rc, size_t i
 void Compiler::x87_run_enter_inline(const X87Model &m, std::vector<uint32_t *> &refuse)
 {
     ppc_lhz(R3, RCPU, OFF_FCW);
-    ppc_andi(R4, R3, 0x0F3F);
-    ppc_cmpli(0, R4, 0x023F, 0);  // masks, nearest, 53-bit (Fast::arith_ok)
+    ppc_andi(R4, R3, m.rc_dep ? 0x0F3F : 0x003F);
+    ppc_cmpli(0, R4, m.rc_dep ? 0x023F : 0x003F, 0);  // masks, nearest, 53-bit (Fast::arith_ok); RC-free runs: masks only
     refuse.push_back(bc_fwd(BO_FALSE, CR_EQ));
     ppc_lbz(R5, RCPU, OFF_FTOP);
     if (m.need_full || m.need_empty) {
@@ -1021,7 +1026,7 @@ size_t Compiler::x87_run(size_t k0)
     size_t limit = items.size() - k0;
     auto preload = [](const X87Model &a) {
         X87Model p;
-        p.need_full = a.need_full, p.need_empty = a.need_empty, p.load = a.load;
+        p.need_full = a.need_full, p.need_empty = a.need_empty, p.load = a.load, p.rc_dep = a.rc_dep;
         for (unsigned r = 0; r < 8; r++)
             if ((a.load >> r) & 1) p.state[r] = 1, p.fpr[r] = (uint8_t)p.alloc();
         return p;
@@ -1062,7 +1067,7 @@ size_t Compiler::x87_run(size_t k0)
         if (x87_inline()) x87_run_enter_inline(m, rc.to_chain0);
         else {
             mr(R3, RCPU);
-            li32(R4, (uint32_t)m.need_full | (uint32_t)m.need_empty << 8 | (uint32_t)m.load << 16);
+            li32(R4, (uint32_t)m.need_full | (uint32_t)m.need_empty << 8 | (uint32_t)m.load << 16 | (uint32_t)!m.rc_dep << 24);
             ppc_addi(R5, RCTX, CTX_X87);
             call((const void *)&::x86::jit::x87_run_enter);
             ppc_cmpi(0, R3, 0, 0);

@@ -399,6 +399,7 @@ int main(int argc, char **argv)
         a.eip = CODE_AT;
         a.eflags = 2 | (rnd() & 0x8D5);
         if (x87_mode ? (rnd() & 7) != 0 : (rnd() & 1)) a.fpu.cw = 0x027F;
+        else if (x87_mode && (rnd() & 1)) a.fpu.cw = (uint16_t)(0x007F | (rnd() & 0xF) << 8);  // any RC / PC (RC-free runs, MSVC floor)
         for (int s = 0; s < 4; s++) {  // a few x87 registers with exact doubles
             double v = (double)(int32_t)rnd() / (double)(1 + (rnd() & 0xFF));
             uint64_t bits;

@@ -747,7 +747,8 @@ uint32_t x87_run_enter(Cpu &c, uint32_t masks, double *s)
     Fpu &f = c.fpu;
     uint32_t live;  // IR4 slice 1a: registers whose value is the live copy's double
     memcpy(&live, &s[21], 4);
-    if ((f.cw & 0x0F3F) != 0x023F) return g_x87_run_stats[2]++, 0;  // masks, nearest, 53-bit (Fast::arith_ok)
+    const bool rc_free = (masks >> 24) & 1;  // the run has only RC / PC independent forms: masked exceptions suffice
+    if (rc_free ? (f.cw & 0x3F) != 0x3F : (f.cw & 0x0F3F) != 0x023F) return g_x87_run_stats[2]++, 0;  // (Fast::arith_ok)
     const unsigned T = f.top, full = masks & 0xFF, empty = (masks >> 8) & 0xFF, load = (masks >> 16) & 0xFF;
     for (unsigned r = 0; r < 8; r++) {
         const unsigned p = (T + r) & 7;

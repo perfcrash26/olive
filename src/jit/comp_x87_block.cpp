@@ -78,7 +78,7 @@ size_t Compiler::x87_block_run(size_t k0)
     };
     auto preload = [&](const X87Model &a) {
         X87Model p = fresh();
-        p.need_full = a.need_full, p.need_empty = a.need_empty, p.load = a.load;
+        p.need_full = a.need_full, p.need_empty = a.need_empty, p.load = a.load, p.rc_dep = a.rc_dep;
         for (unsigned r = 0; r < 8; r++)
             if ((a.load >> r) & 1) p.state[r] = 1, p.fpr[r] = (uint8_t)p.alloc();
         return p;
@@ -125,7 +125,7 @@ size_t Compiler::x87_block_run(size_t k0)
         if (x87_inline()) x87_run_enter_inline(m, rc.to_chain0);
         else {
             mr(R3, RCPU);
-            li32(R4, (uint32_t)m.need_full | (uint32_t)m.need_empty << 8 | (uint32_t)m.load << 16);
+            li32(R4, (uint32_t)m.need_full | (uint32_t)m.need_empty << 8 | (uint32_t)m.load << 16 | (uint32_t)!m.rc_dep << 24);
             ppc_addi(R5, RCTX, CTX_X87);
             call((const void *)&::x86::jit::x87_run_enter);
             ppc_cmpi(0, R3, 0, 0);
