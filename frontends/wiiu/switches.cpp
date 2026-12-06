@@ -79,6 +79,7 @@ void apply_jit_switches(olive::Machine &m)
         if (marker("trapgranule")) m.jit->set_trap_granule(true);  // W5: count stores 128 KB protection would fault
         if (marker("nox87inlinerun")) m.jit->x87_inline_run = false;  // C1.1 A/B: run entry / commit through the C helpers
         if (marker("nox87block")) m.jit->x87_block = false;
+        if (marker("nocmpfollow")) m.jit->cmp_follow = false;  // H1 A/B: no superblocks through the x87 compare idiom
         if (marker("nox87cover")) m.jit->x87_cover = false;
         if (marker("nox87lean")) m.jit->x87_lean = false;  // lean x87 A/B
         if (marker("nox87leanfm")) m.jit->x87_lean_fm = false;

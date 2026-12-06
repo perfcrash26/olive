@@ -29,6 +29,12 @@ bool Jit::init(Memory &mem, uint8_t *ram, uint32_t ram_guest, uint32_t ram_size,
     if (const char *s = getenv("OLIVE_JIT_X87CHECK")) x87_check = atoi(s) != 0;
     if (const char *s = getenv("OLIVE_JIT_INVALMOVE")) inval_move = atoi(s) != 0;  // compares / FNSTSW / FILD / FIST in block runs  // block runs (A/B, tests: 0 = plain runs)
     if (getenv("OLIVE_JIT_NOCONDREC")) cond_from_record = false;
+    if (const char *s = getenv("OLIVE_JIT_CMPFOLLOW")) {  // H1 (tests): 0 off, 1 probe, 2 always taken, 3 always the fall-through
+        cmp_follow_mode = (unsigned)atoi(s);
+        cmp_follow = cmp_follow_mode != 0;
+    }
+    if (const char *s = getenv("OLIVE_JIT_FOLLOWALL")) follow_all = atoi(s) != 0;  // H1 tests: every jcc
+    if (const char *s = getenv("OLIVE_JIT_CMPPROBE")) cmp_probe_n = (unsigned)atoi(s) ? (unsigned)atoi(s) : 1;
     if (const char *s = getenv("OLIVE_JIT_X87INL")) x87_inline_mask = (unsigned)atoi(s);  // tests: inline x87 forms
     mem_ = &mem;
     ram_ = ram;
@@ -685,6 +691,7 @@ void Jit::flush_all()
     blocks_.clear();
     memset(fast_, 0, sizeof fast_);
     ctx_.last_exit = 0;
+    repredict_ = 0;  // (its block is gone; the direction table stays)
     for (auto &v : page_blocks_) v.clear();
     memset(page_count_.data(), 0, page_count_.size());
     for (uint32_t p = 0; p < trap_.size(); p++) retrap(p);
@@ -787,6 +794,17 @@ uint64_t Jit::run(Cpu &c, uint64_t budget)
             } else
 #endif
             r = enter(&c, b->code, &ctx_);
+        }
+        if (repredict_) {  // H1: a probing block finished its count: its jcc's direction, then a recompile follows it
+            Block *pb = (Block *)(uintptr_t)repredict_;
+            repredict_ = 0;
+            if (pb->valid && pb->probe_eip) {
+                const uint64_t t = pb->probe[0], f = pb->probe[1], n = t + f;
+                const uint8_t d = t * 8 >= n * 7 ? 1 : f * 8 >= n * 7 ? 2 : 3;
+                jcc_pred_[pb->probe_eip] = d;
+                stats.cmp_decided[d - 1]++;
+                drop(pb);
+            }
         }
         if (r == EXIT_FAULT) break;
     }

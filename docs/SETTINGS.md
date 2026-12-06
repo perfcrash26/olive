@@ -88,6 +88,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `nox87lean` | jit | block runs with every per-op guard, PE / C1 sum and address check (the lean x87 A/B) |
 | `nox87cover` | jit | block runs without compares, FNSTSW AX, FILD / FIST(P) (the x87 coverage batch A/B) |
 | `nox87block` | jit | x87 runs stop at integer instructions (J stage 1 A/B: the plain runs) |
+| `nocmpfollow` | jit | H1 A/B: blocks end at the x87 compare idiom's jcc (no probed superblock through it) and block x87 runs stop at followed jumps |
 | `nocoldinline` | jit | slow paths go straight to the C helper (no inline mirror / HLE window) |
 | `nopushrm` | jit | push r/m32 through the interpreter |
 | `nostringdf` | jit | single movs / stos with DF set through the interpreter |
@@ -158,6 +159,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `OLIVE_FUZZ_DUMP` | tests | JIT fuzz: dump the failing block |
 | `OLIVE_FUZZ_ONLY` | tests | JIT fuzz: only this form |
 | `OLIVE_FUZZ_X87` | tests | JIT fuzz: x87 blocks |
+| `OLIVE_FUZZ_IDIOM` | tests | JIT fuzz (with X87): the x87 compare idiom (compare, FNSTSW AX, TEST AH / SAHF, jcc over an arm or setcc) |
 | `OLIVE_FUZZ_MIX` | tests | JIT fuzz (with X87): integer forms block runs hold mixed in |
 | `OLIVE_FUZZ_X87LIVE` | tests | JIT fuzz (with X87): readers of the x87 stack outside runs (FNSAVE / FXSAVE / MMX / fallbacks) between runs |
 | `OLIVE_FUZZ_COND16` | tests | JIT fuzz (integer): 16 / 8-bit compares, subs, logic, inc / dec and setcc / cmov (inline conditions) |
@@ -192,6 +194,9 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `OLIVE_JIT_X87LEAN` | jit | 0: block runs without the lean x87 code (as the marker nox87lean) |
 | `OLIVE_JIT_X87COVER` | jit | 0: block runs without compares / FNSTSW / FILD / FIST (as the marker nox87cover) |
 | `OLIVE_JIT_X87BLOCK` | jit | 0: x87 runs stop at integer instructions (as the marker nox87block) |
+| `OLIVE_JIT_CMPFOLLOW` | jit | H1: 0 off (as the marker nocmpfollow), 1 probe each compare-idiom jcc (default), 2 always follow its taken side, 3 always its fall-through (tests) |
+| `OLIVE_JIT_FOLLOWALL` | jit | 1 (tests, with OLIVE_JIT_CMPFOLLOW 2 / 3): follow every jcc, not only the compare idiom's |
+| `OLIVE_JIT_CMPPROBE` | jit | H1: probed executions of a compare-idiom jcc before its direction is decided (default 32; tests: 1) |
 | `OLIVE_PROFILE` | host | olive_run: profile counters |
 | `OLIVE_METHODHIST` | video | per-method counters (host tools) |
 | `OLIVE_MODESTAT` | video | render mode statistics |

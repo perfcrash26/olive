@@ -174,6 +174,57 @@ int main(int argc, char **argv)
                                           {0xD9, 0xC9}, {0xDD, 0xD9}, {0xD9, 0xE0}, {0xD8, 0xD9}, {0xDF, 0xE0}};
         for (auto &r : regs) leans.push_back({r[0], r[1]});
     }
+    // OLIVE_FUZZ_IDIOM=1 (with X87): 2 picks in 8 are the x87 compare idiom (H1, Jit::cmp_follow): a compare (fcom / fcomp
+    // m32 / m64 / st(i), fcompp, fucom(p) st(i), fucompp, ficom(p) m16 / m32, ftst; some on equal operands), sometimes an
+    // integer instruction, FNSTSW AX, then TEST AH, mask (0x01 0x04 0x05 0x40 0x41 0x44 0x45, sometimes any) with jp / jnp /
+    // je / jne (sometimes any jcc) over a short arm or with setcc, or SAHF with a jcc; OLIVE_JIT_CMPFOLLOW 2 / 3 make the
+    // JIT follow the taken / fall-through side of every such jcc (the other one a side exit)
+    std::vector<std::vector<uint8_t>> idioms;
+    if (x87_mode && getenv("OLIVE_FUZZ_IDIOM")) {
+        static const uint8_t bases[] = {0, 1, 2, 3, 6, 7};
+        static const uint8_t masks[] = {0x01, 0x04, 0x05, 0x40, 0x41, 0x44, 0x45};
+        static const uint8_t ccs[] = {0xA, 0xB, 0x4, 0x5};
+        for (int n = 0; n < 1500; n++) {
+            std::vector<uint8_t> e;
+            const uint8_t b = bases[rnd() % 6], d = (uint8_t)((rnd() % 6) * 4);
+            const unsigned f = rnd() % 16;
+            switch (f) {
+            case 0: e = {0xD8, (uint8_t)(0x50 | b), d}; break;   // fcom m32
+            case 1: e = {0xD8, (uint8_t)(0x58 | b), d}; break;   // fcomp m32
+            case 2: e = {0xDC, (uint8_t)(0x50 | b), d}; break;   // fcom m64
+            case 3: e = {0xDC, (uint8_t)(0x58 | b), d}; break;   // fcomp m64
+            case 4: e = {0xD8, (uint8_t)(0xD0 | (rnd() % 8))}; break;  // fcom st(i) (st(0): equal)
+            case 5: e = {0xD8, (uint8_t)(0xD8 | (rnd() % 8))}; break;  // fcomp st(i)
+            case 6: e = {0xDE, 0xD9}; break;                            // fcompp
+            case 7: e = {0xDD, (uint8_t)(0xE0 | (rnd() % 8))}; break;  // fucom st(i)
+            case 8: e = {0xDD, (uint8_t)(0xE8 | (rnd() % 8))}; break;  // fucomp st(i)
+            case 9: e = {0xDA, 0xE9}; break;                            // fucompp
+            case 10: e = {(uint8_t)((rnd() & 1) ? 0xDE : 0xDA), (uint8_t)(((rnd() & 1) ? 0x50 : 0x58) | b), d}; break;  // ficom(p) m16 / m32
+            case 11: e = {0xD9, 0xE4}; break;                           // ftst
+            case 12: e = {0xD9, (uint8_t)(0x40 | b), d, 0xD8, (uint8_t)(0x58 | b), d}; break;  // fld m32; fcomp the same m32: equal
+            case 13: e = {0xD9, 0xC0, 0xDE, 0xD9}; break;               // fld st(0); fcompp: equal
+            case 14: e = {0xD9, 0xEE, 0xD8, (uint8_t)(0x58 | b), d}; break;  // fldz; fcomp m32 (zero data: equal)
+            default: e = {0xD9, (uint8_t)(0x40 | b), d, 0xDC, (uint8_t)(0x58 | b), (uint8_t)(d + 8)}; break;  // fld m32; fcomp m64
+            }
+            if (rnd() % 4 == 0) e.insert(e.end(), {0x81, 0xE7, 0xFF, 0x07, 0, 0});  // and edi, 0x7ff (between: Halo)
+            e.insert(e.end(), {0xDF, 0xE0});  // fnstsw ax
+            static const std::vector<uint8_t> arms[] = {{0xD9, 0xC0}, {0xDD, 0xD8}, {0xD9, 0x46, 0x08}, {0xD9, 0xE8}, {0x89, 0xC8}, {0xD9, 0xC9}};
+            const std::vector<uint8_t> &arm = arms[rnd() % 6];
+            const unsigned k = rnd() % 8;
+            const uint8_t m = (rnd() % 8) ? masks[rnd() % 7] : (uint8_t)rnd();
+            const uint8_t cc = (rnd() % 4) ? ccs[rnd() % 4] : (uint8_t)(rnd() % 16);
+            if (k < 5) {  // test ah, m; jcc over the arm (k 4: over nothing)
+                e.insert(e.end(), {0xF6, 0xC4, m, (uint8_t)(0x70 | cc), (uint8_t)(k == 4 ? 0 : arm.size())});
+                if (k != 4) e.insert(e.end(), arm.begin(), arm.end());
+            } else if (k == 5) {  // test ah, m; setcc
+                e.insert(e.end(), {0xF6, 0xC4, m, 0x0F, (uint8_t)(0x90 | cc), (uint8_t)(0xC0 | (rnd() % 4))});
+            } else {  // sahf; jcc over the arm
+                e.insert(e.end(), {0x9E, (uint8_t)(0x70 | (rnd() % 16)), (uint8_t)arm.size()});
+                e.insert(e.end(), arm.begin(), arm.end());
+            }
+            idioms.push_back(e);
+        }
+    }
     std::vector<std::vector<uint8_t>> ints, covers;
     if (x87_mode) {
         std::vector<std::vector<uint8_t>> x;
@@ -356,6 +407,7 @@ int main(int argc, char **argv)
             if (str_mode && r < 3) seq.push_back(&strs[rnd() % strs.size()]);
             else if (mix && r < 3 && !ints.empty()) seq.push_back(&ints[rnd() % ints.size()]);
             else if (cover && (r == 3 || r == 4) && !covers.empty()) seq.push_back(&covers[rnd() % covers.size()]);
+            else if (!idioms.empty() && (r == 5 || r == 6)) seq.push_back(&idioms[rnd() % idioms.size()]);
             else if (!leans.empty() && (rnd() & 1)) seq.push_back(&leans[rnd() % leans.size()]);
             else if (c16_mode && !c16s.empty() && r < 6) seq.push_back(&c16s[rnd() % c16s.size()]);
             else if (mmx_mode && r < 7) seq.push_back(&mmxs[rnd() % mmxs.size()]);
@@ -581,6 +633,9 @@ int main(int argc, char **argv)
     printf("FUZZ x87 live: syncs with live values %u, check mismatches %u\n", x86::jit::g_x87_live_syncs, x86::jit::g_x87_check_bad);
     printf("FUZZ G6: %llu flag records kept across stores, %llu store exits in the slow path\n", (unsigned long long)jit.stats.rec_kept,
            (unsigned long long)jit.stats.inval_moved);
+    printf("FUZZ H1: %llu side jccs compiled, %llu probing blocks, decisions taken %llu fall-through %llu neither %llu (%zu idiom forms)\n",
+           (unsigned long long)jit.stats.cmp_side, (unsigned long long)jit.stats.cmp_probe, (unsigned long long)jit.stats.cmp_decided[0],
+           (unsigned long long)jit.stats.cmp_decided[1], (unsigned long long)jit.stats.cmp_decided[2], idioms.size());
     printf("FUZZ x87 lean: %llu unguarded arith, %llu unguarded m32 stores, %llu hoisted load groups\n",
            (unsigned long long)jit.stats.x87_lean_ops, (unsigned long long)jit.stats.x87_lean_st, (unsigned long long)jit.stats.x87_hoist_groups);
     return fails ? 1 : 0;

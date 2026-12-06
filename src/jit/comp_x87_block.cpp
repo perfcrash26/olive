@@ -27,6 +27,7 @@ void Compiler::x87_note_fdp(const X87Model &m)
 bool Compiler::x87_block_int_ok(const Item &it) const
 {
     const Insn &in = it.in;
+    if (it.side) return true;  // H1: a side jcc (its exit stub commits the run)
     if (in.lock || is_control_flow(in)) return false;
     const unsigned op = in.op;
     if (op < 0x100) {
@@ -90,7 +91,11 @@ size_t Compiler::x87_block_run(size_t k0)
         size_t n = 0, end = 0, nx = 0, cand_nx = 0;
         while (n < limit) {
             const Item &it = items[k0 + n];
-            if (it.followed) break;
+            if (it.followed) {  // H1: a jmp the block follows: no code, the run goes on
+                if (!j.cmp_follow) break;
+                n++;
+                continue;
+            }
             if (is_x87(it)) {
                 if (x87_run_step(it, a, nullptr, n) <= 0) break;
                 end = n + 1;
@@ -140,6 +145,10 @@ size_t Compiler::x87_block_run(size_t k0)
             cur_k = (uint32_t)(k0 + i);
             const Item &it = items[cur_k];
             rc.dirty_at[i] = dirty;
+            if (it.followed) {  // the jump itself: counted, no code
+                j.stats.insns++;
+                continue;
+            }
             store_in_insn = false;
             ea_hoist = false;
             if (j.pc_map) b->pc_ops.push_back({(uint16_t)std::min<size_t>(g_emit - b->code, 0xFFFF), (uint16_t)(it.in.op & 0x1FF)});

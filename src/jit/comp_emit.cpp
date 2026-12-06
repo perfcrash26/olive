@@ -4,10 +4,50 @@
 namespace x86 {
 namespace jit {
 
+// H1: a jcc the block goes on through (Item::side): branch to its side exit when it goes the other way. The exit stub
+// (emit_stubs) stores a pending flag record, commits a block run's x87 model, gives back the budget of the items not
+// run and leaves through a linkable static exit.
+void Compiler::side_exit(const Item &it)
+{
+    const Cond cd = cond(it.in.op & 15);
+    const bool exit_if = it.side_target != it.next;  // followed the fall-through: leave when the condition holds
+    uint32_t *br = nullptr;
+    if (cd.constant) {
+        if (cd.value == exit_if) br = b_fwd();
+    } else {
+        br = bc_fwd(exit_if ? cd.bo : (cd.bo == BO_TRUE ? BO_FALSE : BO_TRUE), cd.bi);
+    }
+    if (br) stubs.push_back({Stub::SIDE, br, cur_k, dirty, it.side_target, pend_snap()});
+    j.stats.cmp_side++;
+}
+
+// H1: a probing block's final jcc, direction d (0 taken, 1 not): count it; the execution that completes the count
+// leaves to the dispatcher (Jit::repredict_), which decides the direction and drops the block for a recompile
+void Compiler::probe_path(unsigned d, uint32_t target)
+{
+    li32(R11, (uint32_t)(uintptr_t)&b->probe[0]);
+    ppc_lwz(R12, R11, 4 * d);
+    ppc_addi(R12, R12, 1);
+    ppc_stw(R12, R11, 4 * d);
+    ppc_lwz(R0, R11, 4 * (1 - d));
+    ppc_addx(R0, R0, R12, 0, 0);
+    ppc_cmpli(0, R0, (u32)j.cmp_probe_n, 0);
+    uint32_t *more = bc_fwd(BO_FALSE, CR_EQ);
+    li32(R12, (uint32_t)(uintptr_t)b);
+    li32(R11, (uint32_t)(uintptr_t)&j.repredict_);
+    ppc_stw(R12, R11, 0);
+    li32(R0, target);
+    ppc_stw(R0, RCPU, OFF_EIP);
+    li(R3, EXIT_DISPATCH);
+    b_to(j.exit_);
+    bind(more);
+}
+
 bool Compiler::emit(const Item &it)
 {
     const Insn &in = it.in;
     const unsigned o = in.op;
+    if (it.side) { side_exit(it); return true; }
     if (in.adsize != 4 || in.lock) return false;
     const unsigned sz = in.opsize;
     const bool o4 = sz == 4;
@@ -855,9 +895,13 @@ bool emit_branch(Compiler &cp, const Compiler::Item &it)
         else cp.drop_rec();
         cp.flush();
         if (cd.constant) { cp.static_exit(cd.value ? target : it.next); return true; }
+        const bool probe = cp.b->probe_eip == it.eip;
+        if (probe) cp.j.stats.cmp_probe++;
         uint32_t *t = bc_fwd(cd.bo, cd.bi);
+        if (probe) cp.probe_path(1, it.next);
         cp.static_exit(it.next);
         bind(t);
+        if (probe) cp.probe_path(0, target);
         cp.static_exit(target);
         return true;
     }

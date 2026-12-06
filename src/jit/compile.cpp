@@ -185,9 +185,12 @@ void Compiler::emit_stubs()
         const uint32_t adjust = b->ninsn - (s.k + 1);  // instructions after the stopping one
         if (s.kind != Stub::BUDGET && s.pr.on) store_pend(s.pr);  // a plain store kept the flag record: save it first (R0 only)
         if (s.kind != Stub::BUDGET && s.k < x87_snap_at.size() && x87_snap_at[s.k] >= 0) {
-            // inside a block run: the x87 stack is in FPRs; the guest FPU must be current on the way out
+            // inside a block run: the x87 stack is in FPRs; the guest FPU must be current on the way out (a side exit:
+            // the run's own inline commit, as at its end; at most two a block)
             if (s.kind == Stub::FAULT_INTERP) mr(T3, R3);  // the interpreter's result
-            x87_run_commit(x87_snaps[(size_t)x87_snap_at[s.k]], true);
+            uint32_t *const com0 = g_emit;
+            x87_run_commit(x87_snaps[(size_t)x87_snap_at[s.k]], s.kind != Stub::SIDE);
+            if (s.kind == Stub::SIDE && j.profile && x87_snaps[(size_t)x87_snap_at[s.k]].any) x87ch_commit((uint32_t)(g_emit - com0));
             if (s.kind == Stub::FAULT_INTERP) mr(R3, T3);
         }
         switch (s.kind) {
@@ -219,6 +222,11 @@ void Compiler::emit_stubs()
             addi32(RBUDGET, RBUDGET, (int32_t)adjust);
             li(R3, EXIT_DISPATCH);
             b_to(j.exit_);
+            break;
+        case Stub::SIDE:  // H1: the jcc ran; the items after it did not
+            flush_regs(s.dirty);
+            addi32(RBUDGET, RBUDGET, (int32_t)adjust);
+            static_exit(s.eip);
             break;
         case Stub::BUDGET:
             ppc_addi(RBUDGET, RBUDGET, b->ninsn);
@@ -289,7 +297,7 @@ bool Compiler::compile()
 {
     // decode the block
     uint32_t pc = b->eip, seg_start = b->eip;
-    unsigned follows = 0;
+    unsigned follows = 0, sides = 0;
     std::vector<std::pair<uint32_t, uint32_t>> segs;
     const unsigned max_insns = j.max_block_insns;
     for (;;) {
@@ -320,6 +328,40 @@ bool Compiler::compile()
                 follows++;
                 continue;
             }
+        }
+        // H1: the x87 compare idiom's jcc (fnstsw ax; test ah, imm8 or sahf; jcc): go on in its probed direction (the
+        // other one becomes a side exit); unknown yet: the block ends here and probes it (Jit::cmp_follow)
+        const unsigned jo = it.in.op;
+        if (j.cmp_follow && ((jo >= 0x70 && jo <= 0x7F) || (jo >= 0x180 && jo <= 0x18F)) && it.in.opsize == 4 && it.in.adsize == 4 &&
+            j.ram_guest_ == 0 && (j.follow_all || cmp_idiom())) {
+            const uint32_t target = it.next + (it.in.imm_size == 1 ? (uint32_t)(int32_t)(int8_t)it.in.imm : it.in.imm);
+            unsigned pred = j.cmp_follow_mode == 2 ? 1 : j.cmp_follow_mode == 3 ? 2 : 0;
+            if (!pred) {
+                auto f = j.jcc_pred_.find(it.eip);
+                pred = f == j.jcc_pred_.end() ? 0 : f->second;
+            }
+            const uint32_t go = pred == 1 ? target : it.next;
+            bool ok = (pred == 1 || pred == 2) && sides < 2 && follows < 4 && items.size() + 2 < max_insns;
+            if (ok) {
+                for (auto &x : items) ok &= x.eip != go;
+                ok &= go != b->eip && j.native_index(go) < 0;
+                const uint8_t *th = c.mem->translate(go, 15);
+                Insn tin;
+                ok &= th && th >= j.ram_ && th + 15 <= j.ram_ + j.ram_size_ && decode(th, 15, tin) == DecodeResult::OK;
+            }
+            if (ok) {
+                it.side = true;
+                it.side_target = pred == 1 ? it.next : target;
+                items.push_back(it);
+                if (go != it.next) {
+                    segs.push_back({seg_start, it.next});
+                    seg_start = go;
+                }
+                pc = go;
+                follows++, sides++;
+                continue;
+            }
+            if (!pred && j.cmp_follow_mode == 1 && !j.follow_all) b->probe_eip = it.eip;  // the block's final jcc probes
         }
         items.push_back(it);
         pc = it.next;
@@ -360,6 +402,7 @@ bool Compiler::compile()
     // flag liveness, backwards
     uint32_t live = live_out;
     for (size_t i = items.size(); i-- > 0;) {
+        if (items[i].side) live |= j.ram_guest_ == 0 ? Compiler_scan_flags(c, j.ram_, j.ram_size_, items[i].side_target, b->dep_ranges, true) : F_ARITH;
         items[i].live_after = live;
         FlagUse u = flag_use(items[i].in);
         uint32_t rd = u.reads == F_ARITH ? F_ARITH : u.reads;

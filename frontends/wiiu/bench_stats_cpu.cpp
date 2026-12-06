@@ -55,6 +55,9 @@ void stats_cpu(olive::Machine &m, PerfState &ps)
                              (unsigned long long)((st.code_bytes - pjs.code_bytes) >> 10), m.jit->code_area_size() >> 10,
                              (unsigned long long)(st.recompiles - prc), (unsigned long long)(st.flush_used >> 10), (unsigned long long)st.flush_blocks);
                 prc = st.recompiles;
+                WHBLogPrintf("[olive] CMPFOLLOW (H1, totals) side jccs compiled %llu, probing blocks %llu, decided taken %llu fall-through %llu neither %llu",
+                             (unsigned long long)st.cmp_side, (unsigned long long)st.cmp_probe, (unsigned long long)st.cmp_decided[0],
+                             (unsigned long long)st.cmp_decided[1], (unsigned long long)st.cmp_decided[2]);
                 {  // loads / stores that took the slow path, by 64 KB region (top 6 each), then reset
                     char sb[512];
                     int sk = snprintf(sb, sizeof sb, "[olive] SLOWMEM rd");

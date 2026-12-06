@@ -49,6 +49,8 @@ struct Stats {
              interp_steps = 0, dispatches = 0, overruns = 0, x87_runs = 0, x87_run_insns = 0,
              x87_lean_ops = 0, x87_lean_st = 0, x87_hoist_groups = 0,
              rec_kept = 0, inval_moved = 0;  // G6: flag records kept across plain stores, store exits moved to the slow path  // lean x87: unguarded arith, m32 stores, load groups
+    // H1: side jccs compiled, probing blocks compiled, probe decisions (follow taken / follow the fall-through / neither)
+    uint64_t cmp_side = 0, cmp_probe = 0, cmp_decided[3] = {};
     uint64_t code_bytes = 0, block_insns = 0, max_block_bytes = 0, max_block_eip = 0;  // compiled code size
     uint64_t hot_bytes = 0;  // of code_bytes: the block bodies (the rest: slow paths, x87 cold code, exit stubs)
     uint64_t compile_ticks = 0, flush_ticks = 0;  // time base ticks (PowerPC hosts) in compile() and flush_all()
@@ -177,6 +179,15 @@ public:
                                    // OLIVE_JIT_X87COVER=0)
     bool x87_block = true;         // x87 runs span integer instructions, the stack in callee-saved FPRs (comp_x87_block.cpp;
                                    // marker nox87block, env OLIVE_JIT_X87BLOCK=0: off = the plain runs)
+    // H1: superblocks continue through the jcc of the x87 compare idiom (fnstsw ax; test ah, imm8 or sahf; jcc) in the
+    // direction it takes (probed: the block's first cmp_probe_n executions count both ways, then it is recompiled to
+    // follow a direction taken >= 7/8 of the time, the other one a side exit that commits the x87 run), and block runs
+    // continue through followed jumps and those jccs (marker nocmpfollow, env OLIVE_JIT_CMPFOLLOW=0)
+    bool cmp_follow = true;
+    unsigned cmp_follow_mode = 1;  // tests (env OLIVE_JIT_CMPFOLLOW): 1 probe, 2 always follow taken, 3 always the fall-through
+    bool follow_all = false;       // tests (env OLIVE_JIT_FOLLOWALL=1): every jcc, not only the idiom's
+    unsigned cmp_probe_n = 32;     // probed executions before the direction is decided (env OLIVE_JIT_CMPPROBE)
+    uint32_t repredict_ = 0;       // written by generated code: the probing block whose count is complete
     bool cond_from_record = true;  // jcc / setcc on flags from an earlier block: cmp / test records inline (else h_cond)
     bool string_df1 = true;        // single movs / stos with DF set through the fast path (else the interpreter)
     bool short_string = true;      // S1: rep movs / stos of 1..256 bytes inline (marker noshortstr: always h_string)
@@ -351,6 +362,7 @@ private:
     uint32_t excl_delta_ = 0;
     uint32_t tramp_end_ = 0;                        // its end (code area offset)
     std::unordered_map<uint32_t, Block *> blocks_;
+    std::unordered_map<uint32_t, uint8_t> jcc_pred_;  // H1: a probed jcc's direction: 1 follow taken, 2 the fall-through, 3 neither
     std::unordered_set<uint32_t> compiled_once_;  // every eip ever compiled (stats.recompiles)
     // the direct lookup table (dispatcher and inline indirect exits): index (eip ^ eip >> 12) & fast_mask (E1: 16384
     // entries; marker nolookup2: the old 4096, 45 % of MvC2's dispatcher lookups missed it on collisions)

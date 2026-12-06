@@ -84,8 +84,10 @@ struct Jit::Block {
         uint32_t *slot = nullptr, *stub = nullptr;
         uint32_t target = 0;
         Block *linked = nullptr;
-    } exits[2];
+    } exits[4];  // the final branch's two, plus side exits (H1: at most 2 side jccs a block)
     unsigned nexits = 0;
+    uint32_t probe[2] = {};  // H1: a probing block's final jcc: executions taken / not taken (generated code counts)
+    uint32_t probe_eip = 0;  // that jcc's address (0: not probing)
     std::vector<Exit *> incoming;
 };
 
@@ -281,6 +283,8 @@ struct Compiler {
         uint32_t eip, next;
         uint32_t live_after;  // flags read later (block end: all)
         bool followed;        // a jmp rel the block continues through (no code: decoding went on at the target)
+        bool side;            // H1: a jcc the block continues through in one direction; side_target: the other one (a side exit)
+        uint32_t side_target;
     };
     std::vector<Item> items;
     uint32_t loaded = 0, dirty = 0;
@@ -298,7 +302,7 @@ struct Compiler {
         int32_t undo;
     };
     struct Stub {
-        enum Kind { FAULT_PRE, FAULT_INTERP, DYN_EXIT_INTERP, INVAL_NEXT, BUDGET } kind;
+        enum Kind { FAULT_PRE, FAULT_INTERP, DYN_EXIT_INTERP, INVAL_NEXT, BUDGET, SIDE } kind;  // SIDE: a side jcc's exit (eip: its target)
         uint32_t *br;
         uint32_t k, dirty, eip;
         PendRec pr = {};  // a flag record still in registers at the branch (plain stores keep it: store_flags)
@@ -346,6 +350,18 @@ struct Compiler {
         dirty |= 1u << i;
         return HR(i);
     }
+    // H1: the last two items are FNSTSW AX and TEST AH, imm8 (or SAHF): a jcc now reads the x87 compare's result
+    bool cmp_idiom() const
+    {
+        const size_t n = items.size();
+        if (n < 2 || items[n - 1].followed || items[n - 2].followed) return false;
+        const Insn &f = items[n - 2].in, &t = items[n - 1].in;
+        if (!(f.op == 0xDF && f.mod == 3 && f.reg == 4 && f.rm == 0)) return false;
+        return (t.op == 0xF6 && t.mod == 3 && t.reg == 0 && t.rm == 4) || t.op == 0x9E;
+    }
+    bool probe_on = false;  // H1: the final jcc counts its directions (Jit::Block::probe)
+    void side_exit(const Item &it);  // H1: a side jcc (comp_emit.cpp)
+    void probe_path(unsigned d, uint32_t target);  // H1: count direction d (0 taken, 1 not), at the count leave for a recompile
     void flush_regs(uint32_t) {}  // registers stay in r14-r21 (see sync)
     void flush() { dirty = 0; }
 

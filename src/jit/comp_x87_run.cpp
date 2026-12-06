@@ -723,6 +723,7 @@ static uint8_t int_writes(const Insn &in)
         }
     }
     if (op >= 0x40 && op <= 0x4F) return (uint8_t)(1u << (op & 7));
+    if ((op >= 0x70 && op <= 0x7F) || (op >= 0x180 && op <= 0x18F) || op == 0xEB || op == 0xE9) return 0;  // H1: side jccs, followed jmps
     if (op >= 0x50 && op <= 0x57) return 1u << 4;
     if (op >= 0x58 && op <= 0x5F) return (uint8_t)(1u << 4 | 1u << (op & 7));
     if (op == 0x68 || op == 0x6A) return 1u << 4;
