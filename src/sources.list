@@ -55,5 +55,9 @@ video src/video/sw_vertex
 video src/video/sw_raster
 video src/video/sw_texture
 video src/video/sw_combiners
+gx2 src/video/nv2a_gx2
+gx2 src/video/gx2_shaders
+gx2 src/video/gx2_draw
+gx2 src/video/gx2_shader_cache
 gate src/core/gate
 gate tests/replay/replay

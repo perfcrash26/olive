@@ -1,0 +1,59 @@
+# olive's libraries, shared by every Wii U app (include(.../src/olive.cmake)). Dependencies only one way:
+#   olive_cpu  <-  olive_jit  <-  olive_core  ->  olive_video
+# The APU (src/audio/apu.cpp) is Machine methods today, so it is built into olive_core until the device-interface
+# refactor (cleanup R2) gives it its own object. Includes are root-relative to src/ ("core/machine.h").
+set(OLIVE_ROOT ${CMAKE_CURRENT_LIST_DIR}/..)
+set(OLIVE_SRC ${OLIVE_ROOT}/src)
+# the source groups of src/sources.list (the one list, shared with the host builds): OLIVE_cpu, OLIVE_jit, ...
+file(STRINGS ${OLIVE_SRC}/sources.list OLIVE_LIST REGEX "^[a-z0-9]+ ")
+foreach(line ${OLIVE_LIST})
+    string(REPLACE " " ";" parts "${line}")
+    list(GET parts 0 group)
+    list(GET parts 1 path)
+    list(APPEND OLIVE_${group} ${OLIVE_ROOT}/${path}.cpp)
+endforeach()
+set(OLIVE_OPT "-O2" CACHE STRING "optimization level of the olive libraries (tools/build-wiiu.sh: OPT=-O3 for A/B kits)")
+set(OLIVE_CXX $<$<COMPILE_LANGUAGE:CXX>:${OLIVE_OPT} -fno-rtti -Wall>)
+set(CAFEGLSL_ROOT "/cafeglsl" CACHE PATH "CafeGLSL Wii U release (scratch/cafeglsl/wiiu-ppc, mounted by tools/build-wiiu.sh)")
+
+set(SF ${OLIVE_ROOT}/third_party/softfloat/source)
+file(GLOB SF_SRC ${SF}/*.c ${SF}/8086/*.c)
+list(FILTER SF_SRC EXCLUDE REGEX "(M\\.c$|bf16|MTo|ToF128M|ToExtF80M)")
+add_library(softfloat STATIC ${SF_SRC})
+target_include_directories(softfloat PUBLIC ${OLIVE_SRC}/cpu/softfloat_platform ${SF}/include ${SF}/8086)
+target_compile_options(softfloat PRIVATE -O2 -w)
+
+add_library(olive_cpu STATIC ${OLIVE_cpu})
+target_include_directories(olive_cpu PUBLIC ${OLIVE_SRC})
+target_compile_options(olive_cpu PRIVATE ${OLIVE_CXX})
+target_link_libraries(olive_cpu PUBLIC softfloat)
+
+add_library(olive_jit STATIC ${OLIVE_jit})
+target_compile_options(olive_jit PRIVATE ${OLIVE_CXX})
+target_link_libraries(olive_jit PUBLIC olive_cpu)
+
+add_library(olive_video STATIC ${OLIVE_video} ${OLIVE_gx2})
+target_include_directories(olive_video PUBLIC ${OLIVE_SRC} ${CAFEGLSL_ROOT}/include)
+target_compile_options(olive_video PRIVATE ${OLIVE_CXX})
+target_link_libraries(olive_video PUBLIC ${CAFEGLSL_ROOT}/lib/libcafeglsl.a m)
+
+add_library(olive_core STATIC ${OLIVE_core} ${OLIVE_gate})
+target_compile_options(olive_core PRIVATE ${OLIVE_CXX})
+target_link_libraries(olive_core PUBLIC olive_jit olive_video)
+
+# FFmpeg (libavcodec with the `bink` decoder, libavutil; LGPL 2.1+) for the native Bink path, when the build image has
+# it (tools/ffmpeg/image.sh: tools/build-wiiu.sh uses that image). Without it bink_native.cpp builds its stub.
+option(OLIVE_FFMPEG "native Bink video through FFmpeg when the libraries are found" ON)
+if(OLIVE_FFMPEG)
+    find_library(OLIVE_AVCODEC_LIB avcodec)
+    find_library(OLIVE_AVUTIL_LIB avutil)
+    find_path(OLIVE_AVCODEC_INC libavcodec/avcodec.h)
+endif()
+if(OLIVE_FFMPEG AND OLIVE_AVCODEC_LIB AND OLIVE_AVUTIL_LIB AND OLIVE_AVCODEC_INC)
+    message(STATUS "olive: FFmpeg ${OLIVE_AVCODEC_LIB}: native Bink available (marker binknative)")
+    set_source_files_properties(${OLIVE_ROOT}/src/video/bink_native.cpp PROPERTIES COMPILE_DEFINITIONS OLIVE_FFMPEG=1)
+    target_include_directories(olive_video PRIVATE ${OLIVE_AVCODEC_INC})
+    target_link_libraries(olive_video PUBLIC ${OLIVE_AVCODEC_LIB} ${OLIVE_AVUTIL_LIB} m)
+else()
+    message(STATUS "olive: no FFmpeg: native Bink off (stub)")
+endif()
