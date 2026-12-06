@@ -32,6 +32,19 @@ jit src/hle/bink_natives
 jit src/hle/titles/mvc2
 jit src/hle/titles/mvc2_setvs
 jit src/hle/titles/halo
+core src/core/machine
+core src/core/kernel
+core src/core/kernel_system
+core src/core/kernel_sync
+core src/core/kernel_memory
+core src/core/kernel_rtl
+core src/core/kernel_file
+core src/core/kernel_device
+core src/core/usb
+core src/core/vfs
+core src/core/savestate
+core src/audio/ac97
+core src/audio/apu
 video src/video/nv2a
 video src/video/pgraph
 video src/video/nv2a_split
@@ -42,4 +55,5 @@ video src/video/sw_vertex
 video src/video/sw_raster
 video src/video/sw_texture
 video src/video/sw_combiners
+gate src/core/gate
 gate tests/replay/replay
