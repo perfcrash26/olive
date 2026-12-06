@@ -87,6 +87,8 @@ void apply_jit_switches(olive::Machine &m)
         if (marker("nocondinline")) m.jit->cond_inline = false;
         if (marker("nolookup2")) m.jit->fast_mask = 4095;  // E1 A/B: the 4096-entry direct lookup table
         if (marker("x87fdpdrop")) m.jit->x87_fdp_drop = true;  // E1: measurement only, not exact
+        if (marker("x87flow")) m.jit->x87flow = true, WHBLogPrint("[olive] x87flow on (H-A data)");
+        if (marker("x87ceil")) m.jit->x87_ceil = true, WHBLogPrint("[olive] x87ceil on (H-A ceiling, timing only, not exact)");
         if (marker("x87noerr")) m.jit->x87_noerr = true;  // measurement only, not exact: lean x87 without rounding-error terms
         if (marker("x87live")) m.jit->x87_live = true;  // IR4 slice 1a A/B (off by default)  // inline 16-bit / PF conditions A/B
         if (marker("nocfruntime")) m.jit->cf_runtime = false;  // CF of unknown-kind records through the materializer (A/B)

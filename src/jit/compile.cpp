@@ -191,6 +191,8 @@ void Compiler::emit_stubs()
             uint32_t *const com0 = g_emit;
             x87_run_commit(x87_snaps[(size_t)x87_snap_at[s.k]], s.kind != Stub::SIDE);
             if (s.kind == Stub::SIDE && j.profile && x87_snaps[(size_t)x87_snap_at[s.k]].any) x87ch_commit((uint32_t)(g_emit - com0));
+            if (s.kind == Stub::SIDE && j.x87flow && x87_snaps[(size_t)x87_snap_at[s.k]].any)  // a side exit's commit (no start partner)
+                x87f_run_done(0, x87_snaps[(size_t)x87_snap_at[s.k]], s.k, 0, 0, 0, true);
             if (s.kind == Stub::FAULT_INTERP) mr(R3, T3);
         }
         switch (s.kind) {

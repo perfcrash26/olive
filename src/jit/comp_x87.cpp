@@ -393,7 +393,7 @@ void Compiler::x87_inline_arith(const Item &it, std::vector<uint32_t *> &slow)
 bool Compiler::x87(const Item &it)
 {
     const Insn &in = it.in;
-    if (j.profile) x87ch_break_emit(X87CH_INLINE);  // an x87 instruction outside the runs reads Cpu.fpu
+    if (x87ch_on()) x87ch_break_emit(X87CH_INLINE);  // an x87 instruction outside the runs reads Cpu.fpu
     if (in.op == 0xDF && in.mod == 3 && in.reg == 4 && in.rm == 0) {  // fnstsw ax (status word and TOP only)
         mr(R3, RCPU);
         call((const void *)h_fnstsw);

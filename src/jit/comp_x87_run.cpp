@@ -625,6 +625,25 @@ int Compiler::x87_run_step(const Item &it, X87Model &m, X87RunCold *rc, size_t i
 // branches to `refuse` (the instruction-by-instruction chain). Uses R3-R11 and cr0.
 void Compiler::x87_run_enter_inline(const X87Model &m, std::vector<uint32_t *> &refuse)
 {
+    uint32_t *ceil_done = nullptr;
+    if (j.x87_ceil) {  // x87ceil (timing only): after a ceiling commit, the doubles from the live copy area, no checks
+        ppc_lwz(R0, RCTX, CTX_X87 + 8 * 22);
+        ppc_cmpi(0, R0, 0, 0);
+        uint32_t *full = bc_fwd(BO_TRUE, CR_EQ);
+        li(R0, 0);
+        ppc_stw(R0, RCTX, CTX_X87 + 8 * 22);
+        if (m.load) ppc_lbz(R5, RCPU, OFF_FTOP);
+        for (unsigned r = 0; r < 8; r++) {
+            if (!((m.load >> r) & 1)) continue;
+            ppc_addi(R8, R5, r);
+            rlwinm(R8, R8, 3, 26, 28);
+            ppc_addx(R8, R8, RCTX, 0, 0);
+            ppc_lfd(0, R8, CTX_X87 + 8 * X87_LIVE);
+            ppc_stfd(0, RCTX, CTX_X87 + 8 * (3 + r));
+        }
+        ceil_done = b_fwd();
+        bind(full);
+    }
     ppc_lhz(R3, RCPU, OFF_FCW);
     ppc_andi(R4, R3, m.rc_dep ? 0x0F3F : 0x003F);
     ppc_cmpli(0, R4, m.rc_dep ? 0x023F : 0x003F, 0);  // masks, nearest, 53-bit (Fast::arith_ok); RC-free runs: masks only
@@ -700,6 +719,7 @@ void Compiler::x87_run_enter_inline(const X87Model &m, std::vector<uint32_t *> &
         bind(done);
         if (cached_done) bind(cached_done);
     }
+    if (ceil_done) bind(ceil_done);
 }
 
 // x87_run_commit (x87_fast.cpp) emitted inline: each written register double -> F80 (normal or zero: the run's
@@ -871,6 +891,115 @@ void Compiler::x87ch_break_emit(int kind)
     bind(skip);
 }
 
+// x87flow (x87_flow.h)
+X87FlowCount g_x87f_start[X87FLOW_N], g_x87f_commit[X87FLOW_N];
+X87FlowFact g_x87f_sfact[X87FLOW_N], g_x87f_cfact[X87FLOW_N];
+uint32_t g_x87f_nstart, g_x87f_ncommit;
+uint32_t Compiler::x87f_site(bool start)
+{
+    uint32_t &n = start ? g_x87f_nstart : g_x87f_ncommit;
+    if (n + 1 >= X87FLOW_N) return 0;
+    const uint32_t id = n + 1;
+    X87FlowFact &f = (start ? g_x87f_sfact : g_x87f_cfact)[id];
+    f = X87FlowFact{};
+    f.eip = b->eip;
+    n = id;  // the stats thread reads facts below n only
+    return id;
+}
+// the shared routines (r12 = the site's X87FlowCount; r0 / r11 / cr0 scratch; return through LR)
+void x87f_emit_stubs(uint32_t *stub[3])
+{
+    auto inc = [](u32 base, int16_t off) { ppc_lwz(R0, base, (u32)off); ppc_addic(R0, R0, 1, 0); ppc_stw(R0, base, (u32)off); };
+    // [0] a run start: its executions; with the live flag set, the edge on both sites (static / dynamic) and partners
+    stub[0] = g_emit;
+    inc(R12, 0);
+    li32(R11, (uint32_t)(uintptr_t)g_x87ch);
+    ppc_lwz(R0, R11, 0);
+    ppc_cmpi(0, R0, 0, 0);
+    ppc_bclrx(BO_TRUE, CR_EQ, 0);    // not live: return
+    ppc_stw(R0, R12, 12);           // start.last = the flag (commit site, bit 31 dynamic)
+    rlwinm(R11, R0, 4, 12, 27);     // (site & 0xFFFF) * 16
+    li32(R0, (uint32_t)(uintptr_t)g_x87f_commit);
+    ppc_addx(R11, R11, R0, 0, 0);   // the commit's counters (cr0 still: lt = a dynamic edge)
+    uint32_t *dyn = bc_fwd(BO_TRUE, CR_LT);
+    inc(R11, 4);
+    inc(R12, 4);
+    uint32_t *join = b_fwd();
+    bind(dyn);
+    inc(R11, 8);
+    inc(R12, 8);
+    bind(join);
+    li32(R0, (uint32_t)(uintptr_t)g_x87f_start);
+    ppc_subfx(R0, R0, R12, 0, 0);
+    rlwinm(R0, R0, 28, 4, 31);      // this start's site
+    ppc_stw(R0, R11, 12);           // commit.last = this start
+    blr();
+    // [1] a commit: its executions, the live flag = 0x10000 | its site
+    stub[1] = g_emit;
+    inc(R12, 0);
+    li32(R11, (uint32_t)(uintptr_t)g_x87f_commit);
+    ppc_subfx(R0, R11, R12, 0, 0);
+    rlwinm(R0, R0, 28, 4, 31);
+    ppc_oris(R0, R0, 1);
+    li32(R11, (uint32_t)(uintptr_t)g_x87ch);
+    ppc_stw(R0, R11, 0);
+    blr();
+    // [2] a dynamic edge: bit 31 of a set live flag
+    stub[2] = g_emit;
+    li32(R11, (uint32_t)(uintptr_t)g_x87ch);
+    ppc_lwz(R0, R11, 0);
+    ppc_cmpi(0, R0, 0, 0);
+    ppc_bclrx(BO_TRUE, CR_EQ, 0);
+    ppc_oris(R0, R0, 0x8000);
+    ppc_stw(R0, R11, 0);
+    blr();
+}
+// per site: its counters' address in r12, bl to the shared routine (4 words)
+void Compiler::x87f_start(uint32_t sid)
+{
+    li32(R12, (uint32_t)(uintptr_t)&g_x87f_start[sid]);
+    uint32_t *p = g_emit;
+    ppc_bx(0, 0, 1);
+    patch(p, j.x87f_stub_[0]);
+}
+void Compiler::x87f_commit(uint32_t cid)
+{
+    li32(R12, (uint32_t)(uintptr_t)&g_x87f_commit[cid]);
+    uint32_t *p = g_emit;
+    ppc_bx(0, 0, 1);
+    patch(p, j.x87f_stub_[1]);
+}
+void Compiler::x87f_run_done(uint32_t sid, const X87Model &m, size_t k0, size_t n, unsigned nx, unsigned maxfpr, bool block)
+{
+    if (!m.any) return;  // nothing ran: the guest FPU and the live flag are unchanged
+    const uint32_t cid = x87f_site(false);
+    if (cid) {
+        X87FlowFact &c = g_x87f_cfact[cid];
+        c.item = (uint16_t)(k0 + n), c.pair = (uint16_t)sid, c.block = block;
+        for (unsigned r = 0; r < 8; r++) c.depth += m.state[r] == 1, c.popped += m.state[r] >= 2;
+        c.tail = sid && x87_tail_static(k0 + n);
+    }
+    if (sid) {
+        X87FlowFact &s = g_x87f_sfact[sid];
+        s.item = (uint16_t)k0, s.pair = (uint16_t)cid, s.nx = (uint8_t)std::min(nx, 255u);
+        s.load = (uint8_t)__builtin_popcount(m.load), s.maxfpr = (uint8_t)maxfpr, s.why = run_why, s.block = block;
+    }
+    x87f_commit(cid);
+}
+
+// x87ceil: nothing after `from` reads Cpu.fpu (x87, MMX, FSAVE family) and the block leaves by a static exit
+bool Compiler::x87_tail_static(size_t from) const
+{
+    for (size_t i = from; i < items.size(); i++) {
+        const Insn &in = items[i].in;
+        if ((in.op >= 0xD8 && in.op <= 0xDF) || x87ch_reader_kind(in, false) >= 0) return false;
+    }
+    const Insn &l = items.back().in;
+    if (!is_control_flow(l)) return true;  // the block's size limit: falls through to a static exit
+    const unsigned op = l.op;
+    return l.opsize == 4 && (op == 0xEB || op == 0xE9 || op == 0xE8 || (op >= 0x70 && op <= 0x7F) || (op >= 0x180 && op <= 0x18F));
+}
+
 // IR4 slice 1a: fold the live copy back into Cpu.fpu (h_x87sync) when any register is valid there
 void Compiler::x87_sync_emit()
 {
@@ -887,6 +1016,7 @@ void Compiler::x87_run_commit_inline(const X87Model &m)
     ppc_lbz(R5, RCPU, OFF_FTOP);
     uint32_t clr = 0, set = 0, wrote = 0;
     const bool live = j.x87_live;
+    const bool ceil = ceil_commit_;  // x87ceil (timing only): the doubles by physical register, TOP and tags; no F80, no status
     for (unsigned r = 0; r < 8; r++) {
         const unsigned a = m.state[r];
         if (a == 1) clr |= 1u << r;
@@ -894,6 +1024,14 @@ void Compiler::x87_run_commit_inline(const X87Model &m)
         if (!(a & 1)) continue;  // 1: a value, 3: a popped register's contents
         const uint32_t slot = CTX_X87 + 8 * (3 + r);
         wrote |= 1u << r;
+        if (ceil) {
+            ppc_lfd(0, RCTX, slot);
+            ppc_addi(R11, R5, r);
+            rlwinm(R11, R11, 3, 26, 28);
+            ppc_addx(R11, R11, RCTX, 0, 0);
+            ppc_stfd(0, R11, CTX_X87 + 8 * X87_LIVE);
+            continue;
+        }
         if (live) {  // the double into the live copy at physical register (TOP + r) & 7
             ppc_lfd(0, RCTX, slot);
             ppc_addi(R11, R5, r);
@@ -928,7 +1066,7 @@ void Compiler::x87_run_commit_inline(const X87Model &m)
         ppc_stw(R9, R11, OFF_FST + 4);
         ppc_sth(R10, R11, OFF_FST + 8);
     }
-    if (live && wrote) {  // the live copy's valid bits: the written registers, rotated by TOP
+    if (live && wrote && !ceil) {  // the live copy's valid bits: the written registers, rotated by TOP
         li(R7, wrote);
         ppc_slwx(R7, R7, R5, 0);
         rlwinm(R8, R7, 24, 8, 31);
@@ -954,6 +1092,11 @@ void Compiler::x87_run_commit_inline(const X87Model &m)
         ppc_addi(R7, R5, m.vt & 7);
         ppc_andi(R7, R7, 7);
         ppc_stb(R7, RCPU, OFF_FTOP);
+    }
+    if (ceil) {  // the next run's entry takes the doubles (x87ceil)
+        li(R6, 1);
+        ppc_stw(R6, RCTX, CTX_X87 + 8 * 22);
+        return;
     }
     ppc_lhz(R6, RCPU, OFF_FSW);
     ppc_andi(R6, R6, 0xFDFF);  // C1 cleared
@@ -1078,13 +1221,20 @@ size_t Compiler::x87_run(size_t k0)
             if ((m.load >> r) & 1) ppc_lfd(m.fpr[r], RCTX, CTX_X87 + 8 * (3 + r));
         ppc_fmrx(m.fsum(), 16, 0);  // the inexact sum = 0
         if (j.profile) x87ch_start((uint32_t)(g_emit - pro0));
+        const uint32_t sid = j.x87flow ? x87f_site(true) : 0;
+        if (j.x87flow) x87f_start(sid);
+        unsigned maxfpr = (unsigned)__builtin_popcount(m.pool);
         for (size_t i = 0; i < n; i++) {
             cur_k = (uint32_t)(k0 + i);
             x87_run_step(items[k0 + i], m, &rc, i);
+            maxfpr = std::max(maxfpr, (unsigned)__builtin_popcount(m.pool));
         }
         uint32_t *const com0 = g_emit;
+        ceil_commit_ = j.x87_ceil && x87_inline() && m.any && x87_tail_static(k0 + n);
         x87_run_commit(m, false);
+        ceil_commit_ = false;
         if (j.profile) x87ch_commit((uint32_t)(g_emit - com0));
+        if (j.x87flow) x87f_run_done(sid, m, k0, n, (unsigned)n, maxfpr, false);
         rc.back = here();
         x87_runs_cold.push_back(std::move(rc));
         guard_reg = -1;

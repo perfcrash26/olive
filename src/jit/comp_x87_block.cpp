@@ -140,6 +140,9 @@ size_t Compiler::x87_block_run(size_t k0)
             if ((m.load >> r) & 1) ppc_lfd(m.fpr[r], RCTX, CTX_X87 + 8 * (3 + r));
         ppc_fmrx(m.fsum(), 16, 0);  // the inexact sum = 0
         if (j.profile) x87ch_start((uint32_t)(g_emit - pro0));
+        const uint32_t sid = j.x87flow ? x87f_site(true) : 0;
+        if (j.x87flow) x87f_start(sid);
+        unsigned maxfpr = (unsigned)__builtin_popcount(m.pool);
         x87_block_n = 0;
         for (size_t i = 0; i < n; i++) {
             cur_k = (uint32_t)(k0 + i);
@@ -157,6 +160,7 @@ size_t Compiler::x87_block_run(size_t k0)
                 flush_rec();  // x87 code uses the temporaries a pending record may sit in
                 x87_run_step(it, m, &rc, i);
                 x87_block_n++;
+                maxfpr = std::max(maxfpr, (unsigned)__builtin_popcount(m.pool));
             } else {
                 // its exits commit this model first (emit_stubs)
                 x87_snap_at[cur_k] = (int)x87_snaps.size();
@@ -170,8 +174,11 @@ size_t Compiler::x87_block_run(size_t k0)
             }
         }
         uint32_t *const com0 = g_emit;
+        ceil_commit_ = j.x87_ceil && x87_inline() && m.any && x87_tail_static(k0 + n);
         x87_run_commit(m, false);
+        ceil_commit_ = false;
         if (j.profile) x87ch_commit((uint32_t)(g_emit - com0));
+        if (j.x87flow) x87f_run_done(sid, m, k0, n, x87_block_n, maxfpr, true);
         rc.back = here();
         x87_runs_cold.push_back(std::move(rc));
         guard_reg = -1;

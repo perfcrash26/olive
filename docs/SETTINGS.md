@@ -56,6 +56,8 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `vtxprof` | bench | M2 data: direct-array ranges, constant blocks and program records on the submitter (VBREUSE / VBKIND / VBDYN / VSCONST / VPROG lines; instrumentation) |
 | `texceil8` | video | M1 ceiling, TIMING ONLY (frames wrong): an I8 texture that misses the cache reuses its first decoded copy (no I8 re-decode; not a default) |
 | `vbceil` | video | M2 ceiling, TIMING ONLY (frames wrong): every direct vertex range is cached and a cached copy always reused (not a default) |
+| `x87flow` | bench | H-A data: x87 run start / commit sites and the edges between them (X87EDGE / X87TRACE / X87SPILL lines; instrumentation) |
+| `x87ceil` | jit | H-A ceiling, TIMING ONLY, not exact (frames wrong): run commits before a static block exit keep only doubles, TOP and tags; the next run's entry takes them unchecked (not a default) |
 | `noaudiofast` | audio | audio out: the old limits (playback at most 0.5 % fast, 85 ms queued before dropping) instead of 3 % / 128 ms |
 | `audiodump` | audio | debug: write the AC97 and APU output (48 kHz stereo s16) to audio-ac97.raw / audio-apu.raw in the save folder |
 | `nogx2cache` | video | GX2 draws: every state setter and the context state each draw, two map lookups per texture, palettes hashed every draw, inputs packed bit by bit (G3 / G5 off) |

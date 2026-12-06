@@ -176,7 +176,7 @@ bool Compiler::mmx_op(const Item &it)
     const Insn &in = it.in;
     const unsigned o = in.op & 0xFF;
     if (in.rep || in.opsize_prefix) return false;  // F2 / F3 / 66: SSE forms
-    if (j.profile) x87ch_break_emit(X87CH_MMX);  // MMX registers alias st[]
+    if (x87ch_on()) x87ch_break_emit(X87CH_MMX);  // MMX registers alias st[]
     if (j.x87_live) x87_sync_emit();
     auto st = [](unsigned i) { return OFF_FST + (uint32_t)sizeof(F80) * i; };
     std::vector<uint32_t *> slow;
@@ -297,7 +297,7 @@ bool Compiler::mmx_ext(const Item &it)
     if (in.rep || in.opsize_prefix) return false;  // F2 / F3 / 66: SSE forms
     const bool shimm = o >= 0x71 && o <= 0x73;
     if (shimm && (in.mod != 3 || !(in.reg == 2 || in.reg == 4 || in.reg == 6) || (o == 0x73 && in.reg == 4))) return false;  // #UD
-    if (j.profile) x87ch_break_emit(X87CH_MMX);
+    if (x87ch_on()) x87ch_break_emit(X87CH_MMX);
     if (j.x87_live) x87_sync_emit();
     auto st = [](unsigned i) { return OFF_FST + (uint32_t)sizeof(F80) * i; };
     std::vector<uint32_t *> slow;

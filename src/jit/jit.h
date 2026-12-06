@@ -164,6 +164,10 @@ public:
                                    // physical register, Cpu.fpu.st stale there) and the next run reads them back; everything
                                    // else syncs first (off by default: marker x87live, env OLIVE_JIT_X87LIVE=1)
     bool x87_check = false;        // debug: runs also write F80 values, and every sync compares (env OLIVE_JIT_X87CHECK=1)
+    bool x87flow = false;          // H-A data (marker x87flow): run start / commit sites counted, edges between them (x87_flow.h)
+    bool x87_ceil = false;         // H-A ceiling, TIMING ONLY, not exact (marker x87ceil): a run commit followed by no Cpu.fpu reader
+                                   // up to a static block exit keeps only its doubles (live copy area), TOP and tags; the next
+                                   // run's entry takes them without checks or F80 decode (frames wrong)
     // the context area of the live copy and the sync (C readers of Cpu.fpu.st call it; generated readers too)
     double *x87_area() { return ctx_.x87; }
     void x87_sync(Cpu &c);
@@ -328,7 +332,7 @@ public:
         uint32_t rram;          // RRAM at entry: guest RAM's host base (the heap buffer, or the fastmem window)
         uint32_t rpages;        // RPAGES at entry: the store page table (wide_, or wview_ with window views)
         uint32_t scratch[8];    // generated-code temporaries (SSE operands and results)
-        alignas(8) double x87[22];  // [13 + p] / [21]: the x87 live copy (x87_live), see X87_LIVE below;  // x87 runs: [0] inexact sum, [1] [2] last rounded value and error, [3 + r] slot r, [11] temp,
+        alignas(8) double x87[24];  // [22]: x87ceil's flag (a ceiling commit left its values in the live copy area); [13 + p] / [21]: the x87 live copy (x87_live), see X87_LIVE below;  // x87 runs: [0] inexact sum, [1] [2] last rounded value and error, [3 + r] slot r, [11] temp,
                                     // [12] block runs: the last memory operand's address (fdp; T4 belongs to integer code there),
                                     // and at +100 the condition bits of the run's last compare (C3 C2 C0)
     };
@@ -357,6 +361,9 @@ private:
     CodeArea code_;
     Ctx ctx_{};
     uint32_t *enter_ = nullptr, *exit_ = nullptr;  // trampoline
+    // x87flow (x87_flow.h): shared routines after the trampoline, reached with bl (generated code keeps nothing in LR):
+    // [0] run start, [1] commit (r12 = the site's counters), [2] mark a dynamic edge. Uses r0 / r11 / r12, cr0
+    uint32_t *x87f_stub_[3] = {};
     uint32_t excl_lo_ = 0, excl_pages_ = 0;         // exclude_window
     bool excl_redirect_ = false;
     uint32_t excl_delta_ = 0;

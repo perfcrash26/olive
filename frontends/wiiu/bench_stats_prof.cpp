@@ -1,10 +1,11 @@
-// The 5 s lines of the measurement markers texprof (TEXUNW, TEX1E, TEXI8, TEXI8F) and vtxprof (VBREUSE, VBKIND, VBDYN,
-// VSCONST, VPROG): bench_stats.cpp calls it. Each marker's tables are read as plain counters (the submitter writes
-// them); the previous values are kept here for the window deltas.
+// The 5 s lines of the measurement markers texprof (TEXUNW, TEX1E, TEXI8, TEXI8F), vtxprof (VBREUSE, VBKIND, VBDYN,
+// VSCONST, VPROG) and x87flow (X87EDGE, X87TRACE, X87SPILL): bench_stats.cpp calls it. Each marker's tables are read as
+// plain counters (the submitter / generated code writes them); the previous values are kept here for the window deltas.
 #include "app.h"
 #include "bench_stats.h"
 #include <algorithm>
 #include <vector>
+#include "jit/x87_flow.h"
 
 typedef unsigned long long ull;
 
@@ -183,9 +184,103 @@ static void stats_vtxprof(olive::Gx2Renderer &gx2)
     }
 }
 
+static void stats_x87flow()
+{
+    using namespace x86::jit;
+    static X87FlowCount *ps, *pc;
+    if (!ps) ps = (X87FlowCount *)calloc(X87FLOW_N, sizeof(X87FlowCount)), pc = (X87FlowCount *)calloc(X87FLOW_N, sizeof(X87FlowCount));
+    if (!ps || !pc) return;
+    const uint32_t ns = std::min(g_x87f_nstart + 1, X87FLOW_N), nc = std::min(g_x87f_ncommit + 1, X87FLOW_N);
+    std::vector<X87FlowCount> dS(ns), dC(nc);  // window deltas
+    for (uint32_t i = 0; i < ns; i++) {
+        const X87FlowCount &e = g_x87f_start[i];
+        dS[i] = {e.execs - ps[i].execs, e.live_static - ps[i].live_static, e.live_dyn - ps[i].live_dyn, e.last};
+        ps[i] = e;
+    }
+    for (uint32_t i = 0; i < nc; i++) {
+        const X87FlowCount &e = g_x87f_commit[i];
+        dC[i] = {e.execs - pc[i].execs, e.live_static - pc[i].live_static, e.live_dyn - pc[i].live_dyn, e.last};
+        pc[i] = e;
+    }
+    char b[300];
+    {  // X87EDGE: what follows each commit: a run start with the state still live (static / dynamic edge), a break, nothing
+        static uint32_t pbr[7];
+        uint64_t commits = 0, st = 0, dy = 0, tail = 0, tail_st = 0, depth[5] = {}, intra = 0, first = 0, load[4] = {}, starts = 0;
+        for (uint32_t i = 1; i < nc; i++) {
+            const X87FlowCount &c = dC[i];
+            commits += c.execs, st += c.live_static, dy += c.live_dyn;
+            if (g_x87f_cfact[i].tail) tail += c.execs, tail_st += c.live_static;
+            depth[std::min<unsigned>(g_x87f_cfact[i].depth, 4)] += c.live_static;
+        }
+        commits += dC[0].execs;  // untracked sites (table full)
+        for (uint32_t i = 1; i < ns; i++) {
+            const X87FlowCount &s = dS[i];
+            const X87FlowFact &f = g_x87f_sfact[i];
+            starts += s.execs;
+            if (!s.live_static) continue;
+            load[std::min<unsigned>(f.load, 3)] += s.live_static;
+            if (f.item == 0) first += s.live_static;
+            const uint32_t pred = s.last & 0xFFFF;
+            if (pred && pred < nc && g_x87f_cfact[pred].eip == f.eip && g_x87f_cfact[pred].item <= f.item) intra += s.live_static;
+        }
+        uint32_t br[7];
+        uint64_t brs = 0;
+        for (int i = 0; i < 7; i++) br[i] = g_x87ch[3 + i] - pbr[i], pbr[i] = g_x87ch[3 + i], brs += br[i];
+        WHBLogPrintf("[olive] X87EDGE commits %llu: into a run static %llu (intra-block %llu, at a block's first insn %llu) dynamic %llu, "
+                     "broken %llu (fb %u helper %u mmx %u fsave %u disp %u exit %u inline %u) | starts %llu",
+                     (ull)commits, (ull)st, (ull)intra, (ull)first, (ull)dy, (ull)brs, br[0], br[1], br[2], br[3], br[4], br[5], br[6], (ull)starts);
+        WHBLogPrintf("[olive] X87EDGE (2) static edges by registers written back 0:%llu 1:%llu 2:%llu 3:%llu 4+:%llu, by registers the "
+                     "next run loads 0:%llu 1:%llu 2:%llu 3+:%llu | tail-static commits %llu (static edges from them %llu) | sites %u/%u",
+                     (ull)depth[0], (ull)depth[1], (ull)depth[2], (ull)depth[3], (ull)depth[4], (ull)load[0], (ull)load[1], (ull)load[2],
+                     (ull)load[3], (ull)tail, (ull)tail_st, ns - 1, nc - 1);
+    }
+    {  // X87TRACE: chains of runs joined by static edges (each commit's usual next start), heads by executions
+        std::vector<std::pair<uint64_t, uint32_t>> heads;
+        for (uint32_t i = 1; i < ns; i++)
+            if (dS[i].execs && dS[i].live_static * 2 < dS[i].execs) heads.push_back({dS[i].execs, i});
+        std::sort(heads.rbegin(), heads.rend());
+        int k = 0, shown = 0;
+        for (size_t h = 0; h < heads.size() && shown < 16; h++) {
+            uint32_t s = heads[h].second, eips[8], len = 0, nx = 0;
+            while (s && s < ns && len < 8) {
+                bool seen = false;
+                for (uint32_t q = 0; q < len; q++) seen |= eips[q] == s;
+                if (seen) break;
+                eips[len++] = s;
+                nx += g_x87f_sfact[s].nx;
+                const uint32_t c = g_x87f_sfact[s].pair;
+                if (!c || c >= nc || !dC[c].execs || dC[c].live_static * 2 < dC[c].execs) break;
+                s = dC[c].last;
+            }
+            if (shown % 2 == 0) k = snprintf(b, sizeof b, "[olive] X87TRACE (%d) execs/runs/x87 insns a pass:", shown / 2 + 1);
+            k += snprintf(b + k, sizeof b - k, " x%llu/%u/%u", (ull)heads[h].first, len, nx);
+            for (uint32_t q = 0; q < len; q++) k += snprintf(b + k, sizeof b - k, "%c%x", q ? '>' : ' ', g_x87f_sfact[eips[q]].eip);
+            if (++shown % 2 == 0) WHBLogPrintf("%s", b);
+        }
+        if (shown % 2) WHBLogPrintf("%s", b);
+    }
+    {  // X87SPILL: FPR pressure inside runs (by executions): most value FPRs at once, loads at entry, write-backs, ends
+        uint64_t n = 0, mx[4] = {}, ld = 0, nx = 0, model = 0, blk = 0, wb = 0, wn = 0;
+        for (uint32_t i = 1; i < ns; i++) {
+            const uint64_t e = dS[i].execs;
+            if (!e) continue;
+            const X87FlowFact &f = g_x87f_sfact[i];
+            n += e, ld += e * f.load, nx += e * f.nx, blk += f.block ? e : 0, model += f.why == 4 ? e : 0;
+            mx[f.maxfpr <= 2 ? 0 : f.maxfpr <= 4 ? 1 : f.maxfpr <= 6 ? 2 : 3] += e;
+        }
+        for (uint32_t i = 1; i < nc; i++) wb += dC[i].execs * g_x87f_cfact[i].depth, wn += dC[i].execs;
+        auto t10 = [](uint64_t a, uint64_t d) { return d ? (ull)(a * 10 / d) : 0ull; };
+        WHBLogPrintf("[olive] X87SPILL runs %llu (block runs %llu) | most FPRs live 1-2:%llu 3-4:%llu 5-6:%llu 7-8:%llu | loaded at entry %llu.%llu, "
+                     "written back %llu.%llu, x87 insns %llu.%llu a run | ended by the stack model %llu (no spills: a run ends instead)",
+                     (ull)n, (ull)blk, (ull)mx[0], (ull)mx[1], (ull)mx[2], (ull)mx[3], t10(ld, n) / 10, t10(ld, n) % 10, t10(wb, wn) / 10,
+                     t10(wb, wn) % 10, t10(nx, n) / 10, t10(nx, n) % 10, (ull)model);
+    }
+}
+
 void stats_prof(olive::Machine &m)
 {
     olive::Gx2Renderer &gx2 = *gx2_renderer();
     if (gx2.texprof) stats_texprof(m, gx2);
     if (gx2.vtxprof) stats_vtxprof(gx2);
+    if (m.jit && m.jit->x87flow) stats_x87flow();
 }

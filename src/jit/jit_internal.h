@@ -16,6 +16,7 @@
 #include "cpu/x86_interp.h"
 #include "jit/ppc_asm.h"
 #include "jit/x87_fast.h"
+#include "jit/x87_flow.h"
 
 #if defined(__WIIU__)
 #include <coreinit/cache.h>
@@ -125,6 +126,7 @@ extern const double g_x87k[5];
 enum { X87CH_FALLBACK, X87CH_HELPER, X87CH_MMX, X87CH_FSAVE, X87CH_DISPATCH, X87CH_RUNEXIT, X87CH_INLINE, X87CH_N };
 extern uint32_t g_x87ch[16];
 void x87ch_break(int kind);
+void x87f_emit_stubs(uint32_t *stub[3]);  // x87flow's shared routines (Jit::x87f_stub_), at g_emit
 int x87ch_reader_kind(const Insn &in, bool interp);  // -1: does not read Cpu.fpu
 // flag folding by cause (jitprof, FLAGMAT lines): [0] emitted call_materialize by consuming opcode, [1] emitted h_cond
 // by consuming opcode, [2] C folds of a pending record by opcode (x87 helper / interpreter; 510 run() exit, 511
@@ -657,6 +659,16 @@ struct Compiler {
     void x87ch_commit(uint32_t words);
     void x87ch_count(unsigned i);
     void x87ch_break_emit(int kind);
+    bool x87ch_on() const { return j.profile || j.x87flow; }  // the chain counters (jitprof) or x87flow
+    // x87flow (x87_flow.h): a new start / commit site (0: table full), its counters emitted (R0 / R11 / R12, cr0)
+    uint32_t x87f_site(bool start);
+    void x87f_start(uint32_t sid);
+    void x87f_commit(uint32_t cid);
+    // after a run's code: its commit site (facts, counters, the live flag) and the start site's facts (sid 0: a side exit)
+    void x87f_run_done(uint32_t sid, const X87Model &m, size_t k0, size_t n, unsigned nx, unsigned maxfpr, bool block);
+    // x87ceil: the items from `from` to the block's end hold no Cpu.fpu reader and the block ends in a static exit
+    bool x87_tail_static(size_t from) const;
+    bool ceil_commit_ = false;  // the next inline commit is a ceiling commit (x87ceil)
     void x87_lean_plan(size_t k0, size_t n);
     std::vector<int> x87_snap_at;
     std::vector<X87Model> x87_snaps;
@@ -1292,6 +1304,11 @@ struct Compiler {
     }
     void dynamic_exit_reg(u32 eipreg)  // eip in a register: look the block up inline, else the dispatcher
     {
+        if (j.x87flow) {  // x87flow: a live x87 state crosses a dynamic edge (bit 31 of the live flag)
+            uint32_t *p = g_emit;
+            ppc_bx(0, 0, 1);
+            patch(p, j.x87f_stub_[2]);
+        }
         ppc_stw(eipreg, RCPU, OFF_EIP);
         rlwinm(R3, eipreg, 20, 12, 31);
         ppc_xorx(R3, R3, eipreg, 0);

@@ -143,7 +143,7 @@ static uint32_t h_interp_body(Cpu *c, uint32_t exact_budget, Jit::Block *running
 {
     olive::led::Scope led_(olive::led::L_H_INTERP);
     if (x87ch_reader_kind(*in, false) >= 0) g_h.jit->x87_sync(*c);  // an FPU / MMX / FXSAVE instruction
-    if (g_h.jit->profile) { const int k = x87ch_reader_kind(*in, false); if (k >= 0) x87ch_break(k); }
+    if (g_h.jit->profile || g_h.jit->x87flow) { const int k = x87ch_reader_kind(*in, false); if (k >= 0) x87ch_break(k); }
     if (g_h.jit->profile && c->lf_kind) g_flagprof[2][in->op & 0x1FF]++;
     g_h.jit->stats.fallback_ops[in->op & 0x1FF]++;
     if (g_h.jit->count_forms) g_h.jit->stats.fallback_forms[(in->op & 0x1FF) * 16 + (in->reg & 7) * 2 + (in->mod != 3)]++;
@@ -281,7 +281,7 @@ static uint32_t h_x87_body(Cpu *c, const Insn *in, uint32_t addr, uint32_t eip)
 {
     olive::led::Scope led_(olive::led::L_H_X87);
     g_h.jit->x87_sync(*c);  // the C x87 path reads / writes Cpu.fpu.st
-    if (g_h.jit->profile) x87ch_break(X87CH_HELPER);
+    if (g_h.jit->profile || g_h.jit->x87flow) x87ch_break(X87CH_HELPER);
     if (g_h.jit->count_forms) g_h.jit->stats.x87_calls[(in->op & 7) << 8 | (in->mod == 3 ? 0xC0 | in->reg << 3 | in->rm : in->reg << 3)]++;
     if (x87_writes_eflags(*in) || (in->mod == 3 && (in->op == 0xDA || in->op == 0xDB) && in->reg < 4)) {  // fcomi / fcmov
         if (g_h.jit->profile && c->lf_kind) g_flagprof[2][in->op & 0x1FF]++;

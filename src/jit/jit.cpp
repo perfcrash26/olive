@@ -188,6 +188,7 @@ void Jit::emit_trampoline()
     mtlr(R0);
     ppc_addi(SP, SP, 256);
     blr();
+    x87f_emit_stubs(x87f_stub_);  // x87flow's shared routines (emitted always: a few words, no effect unless used)
     code_.used = (uint32_t)((uint8_t *)g_emit - code_.base);
     code_.used = (code_.used + 31) & ~31u;
     tramp_end_ = code_.used;
@@ -762,12 +763,13 @@ uint64_t Jit::run(Cpu &c, uint64_t budget)
             g_h.tsc_base += extra;
             stats.overruns++;
         }
+        if (x87flow && g_x87ch[0]) g_x87ch[0] |= 0x80000000u;  // x87flow: an x87 state still live crosses the dispatcher
         if (!b || b->ninsn > ctx_.budget) {
             // one instruction in the interpreter (no block, or the block would overrun the budget)
             olive::led::Scope led_i(olive::led::L_INTERP);
             if (profile && c.lf_kind) g_flagprof[2][511]++;
             x87_sync(c);  // IR4 slice 1a: the interpreter sees the whole guest FPU
-            if (profile && g_x87ch[0]) {  // IR4 step 0: does it read Cpu.fpu?
+            if ((profile || x87flow) && g_x87ch[0]) {  // IR4 step 0: does it read Cpu.fpu?
                 Insn di;
                 const uint8_t *bytes = mem_->translate(c.eip, 16);
                 if (bytes && decode(bytes, 16, di) == DecodeResult::OK && x87ch_reader_kind(di, true) >= 0) x87ch_break(X87CH_DISPATCH);
@@ -808,7 +810,7 @@ uint64_t Jit::run(Cpu &c, uint64_t budget)
         }
         if (r == EXIT_FAULT) break;
     }
-    if (profile) x87ch_break(X87CH_RUNEXIT);  // leaving run(): Cpu.fpu must be current
+    if (profile || x87flow) x87ch_break(X87CH_RUNEXIT);  // leaving run(): Cpu.fpu must be current
     x87_sync(c);  // IR4 slice 1a: nothing outside the JIT sees the live copy
     if (profile && c.lf_kind) g_flagprof[2][510]++;
     materialize(c);

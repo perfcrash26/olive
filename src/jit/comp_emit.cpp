@@ -285,7 +285,7 @@ bool Compiler::emit(const Item &it)
         return j.mmx_jit && mmx_ext(it);
     case 0x177:  // emms: TOP = 0, every tag empty (x86_sse.cpp Exec::simd)
         if (in.rep || in.opsize_prefix) return false;
-        if (j.profile) x87ch_break_emit(X87CH_MMX);
+        if (x87ch_on()) x87ch_break_emit(X87CH_MMX);
         li(R0, 0);
         ppc_stb(R0, RCPU, OFF_FTOP);
         li(R0, 0xFF);
