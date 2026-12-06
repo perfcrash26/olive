@@ -88,9 +88,11 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
             vh = P.vh, in_mask = P.vh_in, writes_c = P.vh_wc;  // no program word written since
         } else {
             vh = vp_hash(g.vp_, vp_start, in_mask, writes_c);
+            if (vtxprof) vp_rehash++, vp_rehash_same += P.vh_of == &g && P.vh == vh;  // VPROG: the same program pushed again
             P.vh_of = &g, P.vh_gen = g.vp_gen_, P.vh_start = vp_start, P.vh = vh, P.vh_in = in_mask, P.vh_wc = writes_c;
         }
         sub_ticks[SB_VPHASH] += tb() - s0;
+        if (vtxprof) vtxprof_vp(vh);
         if (writes_c || !in_mask || n < 3 || n > 65535 || prim < 5 || prim > 10) return false;
     }
     // direct arrays: every input the program reads as a GX2 fetch format (or a constant: no array), the bytes the
@@ -651,6 +653,9 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
                 vb = P.alloc((uint32_t)bytes, GX2_UNIFORM_BLOCK_ALIGNMENT);
                 swap_copy(vb, cb, bytes);
                 GXT(GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_UNIFORM_BLOCK), vb, (uint32_t)bytes));
+                if (vtxprof)
+                    vtxprof_block(cb, words, !prog->cblk_at ? 0 : prog->cblk_wrap != P.stream_wraps ? 1 : prog->cblk_copy.size() != words ? 2 : 3,
+                                  prog->cblk_copy.data(), prog->cblk_copy.size());
                 prog->cblk_copy.assign(cb, cb + words);
                 prog->cblk_at = vb;
                 prog->cblk_wrap = P.stream_wraps;
@@ -683,6 +688,7 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
                 // console (it still moves 3 KB into cold stream memory; batch b1y)
                 memcpy(blk, g.vc_, 192 * 16);
                 swap_copy(vb, blk, sizeof blk);
+                if (vtxprof) vtxprof_block(blk, 195 * 4, 3, P.vsblk_copy, 195 * 4);
                 memcpy(P.vsblk_copy, blk, sizeof blk);
                 vs_blocks_new++;
                 GXT(GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_UNIFORM_BLOCK), vb, sizeof blk));
@@ -698,6 +704,8 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
             P.vsblk_gen = g.vc_gen_;
             vb = P.alloc(sizeof blk, GX2_UNIFORM_BLOCK_ALIGNMENT);
             swap_copy(vb, blk, sizeof blk);
+            if (vtxprof)
+                vtxprof_block(blk, 195 * 4, !P.vsblk_at || P.vsblk_of != &g ? 0 : P.vsblk_wrap != P.stream_wraps ? 1 : 3, P.vsblk_copy, 195 * 4);
             vs_blocks_new++;
             GXT(GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_UNIFORM_BLOCK), vb, sizeof blk));
             memcpy(P.vsblk_copy, blk, sizeof blk);
@@ -838,21 +846,26 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
             const uint32_t glen = ghi - glo;
             uint8_t *base = nullptr;
             Nv2a::RamWatch *rw = g.ram_watch;
-            if (rw && glen >= 4096 && !P.overlaps_target(glo, ghi)) {
+            int vwhy = !rw ? VBR_NOWATCH : glen < 4096 ? VBR_SMALL : VBR_TARGET;  // vtxprof: why copied (or reused)
+            // vbceil (M2 ceiling, timing only): small and target ranges cached too, a cached copy always reused
+            if (rw && (glen >= 4096 || vbceil) && (vbceil || !P.overlaps_target(glo, ghi))) {
                 const uint64_t key = (uint64_t)glo << 32 | glen;
                 Impl::VbCopy &c = P.vb_cache[key];
-                if (c.mem && c.stamp == rw->stamp(rw->ctx, glo, glen) + 1) {
+                if (c.mem && (vbceil || c.stamp == rw->stamp(rw->ctx, glo, glen) + 1)) {
                     base = (uint8_t *)c.mem;  // unchanged since it was copied
                     c.used = P.draw_no;
                     vb_reused_bytes += glen;
-                } else if (c.changes < 2) {
+                    vwhy = VBR_REUSED;
+                } else if (c.changes < 2 || vbceil) {
+                    const bool had = c.mem || c.changes;
                     if (c.mem) {  // changed: the GPU may still read the old copy
                         P.vb_free_later.push_back(c.mem);
                         P.vb_cache_bytes -= c.size;
                         c.mem = nullptr;
                         c.changes++;
                     }
-                    if (c.changes < 2 && P.vb_cache_bytes + glen <= Impl::VB_CACHE_MAX && (c.mem = gpu_alloc(glen, 256))) {
+                    vwhy = c.changes < 2 ? VBR_FULL : VBR_DYN;
+                    if ((c.changes < 2 || vbceil) && P.vb_cache_bytes + glen <= Impl::VB_CACHE_MAX && (c.mem = gpu_alloc(glen, 256))) {
                         rw->arm(rw->ctx, glo, glen);  // watch first: a later guest write moves the stamp on
                         c.stamp = rw->stamp(rw->ctx, glo, glen) + 1;
                         const uint64_t sc0 = tb();
@@ -864,9 +877,13 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
                         P.vb_cache_bytes += glen;
                         base = (uint8_t *)c.mem;
                         direct_bytes += glen;
+                        vwhy = had ? VBR_CHANGED : VBR_NEW;
                     }
-                }
+                } else
+                    vwhy = VBR_DYN;
             }
+            if (vtxprof)
+                vtxprof_range(g, glo, glen, vwhy, 1u << 31 | (ds[ord[i]].stride & 0x7FFF) << 16 | (j - i) << 8 | ((uint32_t)ds[ord[i]].fmt & 0xFF));
             if (!base) {  // into the stream (this draw only)
                 const uint64_t sc1 = tb();
                 olive::fast_copy(at, g.ram + glo, glen);
@@ -897,6 +914,7 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
         vbytes = (uint32_t)n * stride;
         vtx = (float *)P.alloc(vbytes, 256);
         if (!vtx) return false;
+        const uint64_t pk0 = tb();
         if (gx2_cache) {  // G5: the attribute list once, then one 16-byte copy per input
             unsigned sel[16], ns = 0;
             for (unsigned a = 0; a < 16; a++)
@@ -913,6 +931,7 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
                 for (unsigned a = 0; a < 16; a++)
                     if (in_mask & (1u << a)) memcpy(o, s + a * 4, 16), o += 4;
             }
+        if (vtxprof) vp_packed++, vp_packed_verts += n, vp_packed_bytes += vbytes, vp_pack_ticks += tb() - pk0;
     }
     GX2PrimitiveMode gmode = GX2_PRIMITIVE_MODE_TRIANGLES;
     if (!tris && didx && (prim == 5 || prim == 6)) {

@@ -151,6 +151,41 @@ public:
     // decoded for its address / format / size (the watch check and hash stay, the decode goes)
     bool texceil8 = false;
     uint64_t texceil8_hits = 0;
+    // ---- marker vtxprof (M2 data; gx2_prof.cpp): direct-array ranges, constant blocks, program records (VBREUSE / VBKIND /
+    // VBDYN / VSCONST / VPROG lines)
+    bool vtxprof = false;
+    // direct-array ranges: [0] reused, copied because [1] new, [2] changed once, [3] dynamic (changed twice), [4] cache
+    // full, [5] small (< 4 KB, never cached), [6] over a render target, [7] no RAM watch
+    enum { VBR_REUSED, VBR_NEW, VBR_CHANGED, VBR_DYN, VBR_FULL, VBR_SMALL, VBR_TARGET, VBR_NOWATCH, VBR_N };
+    uint64_t vbr_n[VBR_N] = {}, vbr_bytes[VBR_N] = {};
+    uint64_t vbr_same_n = 0, vbr_same_bytes = 0;  // copied ranges whose bytes equal the previous copy of that range
+    struct VbKind { volatile uint32_t key; uint64_t ranges, copied, bytes, same; };  // key: stride << 16 | first array's format word & 0xFF | 1 << 31
+    static constexpr unsigned VBKIND_N = 32;
+    VbKind vbk[VBKIND_N] = {};
+    struct VbDyn {  // a copied range (start, length): copies, copies whose bytes changed, bytes changed
+        uint32_t lo, len;
+        uint64_t copies, changed, chg_bytes;
+        uint8_t *shadow;
+        volatile uint32_t used;
+    };
+    static constexpr unsigned VBDYN_N = 1024;
+    VbDyn *vbd_tab = nullptr;
+    uint64_t vbd_full = 0, vbd_shadow_bytes = 0;
+    // vertex-shader constant blocks: new by reason (0 none for this program / renderer yet, 1 stream wrapped, 2 layout
+    // (size), 3 contents), the words built, rows that differed from the last block, new blocks whose contents equal
+    // one of the last 64 blocks (a content-keyed block cache would reuse them)
+    uint64_t vsc_new[4] = {}, vsc_words = 0, vsc_rows = 0, vsc_seen = 0;
+    uint64_t vsc_ring[64] = {};
+    unsigned vsc_ring_at = 0;
+    // program records: the program hash computed again (program words written), equal to the last hash; program lookups
+    // and compiles; draws with packed inputs (the parser's records), their vertices, bytes and packing time (timebase)
+    uint64_t vp_rehash = 0, vp_rehash_same = 0, vp_lookups = 0, vp_packed = 0, vp_packed_verts = 0, vp_packed_bytes = 0, vp_pack_ticks = 0;
+    struct VpProf { volatile uint64_t vh; uint64_t uses; };
+    static constexpr unsigned VPPROF_N = 512;
+    VpProf vpp[VPPROF_N] = {};
+    // marker vbceil (M2 ceiling, TIMING ONLY: frames wrong): every direct range with a cached copy reuses it, small and
+    // target-overlapping ranges are cached too
+    bool vbceil = false;
     bool present_debug = false;  // clear blue around the frame (is the present drawn at all?)
     // the GX2 colour buffer over this guest address (nullptr if none was rendered); debug present
     const GX2ColorBuffer *target_at(uint32_t addr) const;
@@ -161,11 +196,14 @@ private:
     Impl *p_;
     bool draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const float *in, size_t n, unsigned prim,
                    const uint32_t *didx = nullptr, uint32_t imin = 0, uint32_t imax = 0);
-    // texprof (gx2_prof.cpp; only called with the marker on)
+    // texprof / vtxprof (gx2_prof.cpp; only called with the marker on)
     TexProf *texprof_at(const Nv2a::TexView &t, uint32_t tb, uint32_t bytes);
     void texprof_hash(const Nv2a::TexView &t, uint32_t tb, uint32_t bytes, bool watchable, bool in_ram, bool has_watch, uint64_t ticks);
     void texprof_decode(Nv2a &g, const Nv2a::TexView &t, uint32_t tb, uint32_t bytes, uint64_t palkey, uint64_t ticks);
     void texprof_bind(const Nv2a::TexView &t, uint32_t tb, uint32_t bytes, uint64_t palkey, bool atest, bool blend);
+    void vtxprof_range(Nv2a &g, uint32_t lo, uint32_t len, int why, uint32_t kind);
+    void vtxprof_vp(uint64_t vh);
+    void vtxprof_block(const uint32_t *words, size_t n, int why, const uint32_t *prev, size_t prev_n);
     uint8_t *ram_ = nullptr;
     Nv2a *gpu_ = nullptr;
     unsigned since_flush_ = 0;

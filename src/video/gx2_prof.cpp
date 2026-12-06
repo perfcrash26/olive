@@ -1,4 +1,5 @@
-// GX2 renderer: the measurement marker texprof (M1: textures). Called from draw_impl only with the marker on; the tables are plain counters the stats thread reads (bench_stats_prof.cpp)
+// GX2 renderer: the measurement markers texprof (M1: textures) and vtxprof (M2: vertex path). Called from draw_impl only
+// with the marker on; the tables are plain counters the stats thread reads (bench_stats_prof.cpp)
 #ifdef __WIIU__
 #include "video/gx2_internal.h"
 
@@ -143,6 +144,77 @@ void Gx2Renderer::texprof_bind(const Nv2a::TexView &t, uint32_t tb, uint32_t byt
     if (t.t[3] & 4) i8f_akill++;
     if (t.t[3] & 3) i8f_ckey++;
     if (blend) i8f_blend++;
+}
+
+// a direct-array range: reused or copied (why), by draw kind; copied ranges diffed against their last copy (VBDYN)
+void Gx2Renderer::vtxprof_range(Nv2a &g, uint32_t lo, uint32_t len, int why, uint32_t kind)
+{
+    vbr_n[why]++, vbr_bytes[why] += len;
+    VbKind *k = nullptr;
+    for (uint32_t i = mix3(kind, 0, 0), n = 0; n < VBKIND_N; n++, i++) {
+        VbKind &x = vbk[i & (VBKIND_N - 1)];
+        if (x.key == kind) { k = &x; break; }
+        if (!x.key) { x.key = kind; k = &x; break; }
+    }
+    if (k) {
+        k->ranges++;
+        if (why != VBR_REUSED) k->copied++, k->bytes += len;
+    }
+    if (why == VBR_REUSED) return;
+    if (!vbd_tab) vbd_tab = (VbDyn *)calloc(VBDYN_N, sizeof(VbDyn));
+    if (!vbd_tab) return;
+    VbDyn *e = nullptr;
+    for (uint32_t i = mix3(lo, len, 1), n = 0; n < 16; n++, i++) {
+        VbDyn &x = vbd_tab[i & (VBDYN_N - 1)];
+        if (!x.used) {
+            x.lo = lo, x.len = len;
+            __sync_synchronize();
+            x.used = 1;
+            e = &x;
+            break;
+        }
+        if (x.lo == lo && x.len == len) { e = &x; break; }
+    }
+    if (!e) { vbd_full++; return; }
+    e->copies++;
+    const uint8_t *src = g.ram + lo;
+    if (e->shadow) {
+        uint32_t d = 0;
+        for (uint32_t i = 0; i < len; i++) d += src[i] != e->shadow[i];
+        if (d) e->changed++, e->chg_bytes += d;
+        else {
+            vbr_same_n++, vbr_same_bytes += len;
+            if (k) k->same++;
+        }
+        if (d) memcpy(e->shadow, src, len);
+    } else if (vbd_shadow_bytes + len <= (16u << 20) && (e->shadow = (uint8_t *)malloc(len))) {
+        vbd_shadow_bytes += len;
+        memcpy(e->shadow, src, len);
+    }
+}
+
+// a vertex program hash computed (its words were written): distinct programs in the window, the same one again
+void Gx2Renderer::vtxprof_vp(uint64_t vh)
+{
+    for (uint32_t i = mix3((uint32_t)vh, (uint32_t)(vh >> 32), 2), n = 0; n < 16; n++, i++) {
+        VpProf &x = vpp[i & (VPPROF_N - 1)];
+        if (x.vh == vh) { x.uses++; return; }
+        if (!x.vh) { x.vh = vh; x.uses++; return; }
+    }
+}
+
+// a new constant block (why: 0 none yet, 1 stream wrapped, 2 layout, 3 contents): words, rows changed against the
+// previous block (same layout), seen among the last 64 blocks
+void Gx2Renderer::vtxprof_block(const uint32_t *words, size_t n, int why, const uint32_t *prev, size_t prev_n)
+{
+    vsc_new[why]++, vsc_words += n;
+    if (prev && prev_n == n)
+        for (size_t r = 0; r + 4 <= n; r += 4) vsc_rows += memcmp(words + r, prev + r, 16) != 0;
+    uint64_t h = 1469598103934665603ull ^ n;
+    for (size_t i = 0; i < n; i++) h = (h ^ words[i]) * 1099511628211ull;
+    for (uint64_t x : vsc_ring)
+        if (x == h) { vsc_seen++; break; }
+    vsc_ring[vsc_ring_at++ & 63] = h;
 }
 
 }  // namespace olive
