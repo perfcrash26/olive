@@ -39,6 +39,11 @@ void stats_video(olive::Machine &m, PerfState &ps)
                          (unsigned long long)(m.gpu.zeta_fills - pzf), (unsigned long long)(m.gpu.zeta_deferred - pzd),
                          (unsigned long long)(m.gpu.sw_fallbacks - pfb), (unsigned long long)(gx2.rtt_syncs - prtt),
                          (unsigned long long)(gx2.rtt_direct_binds - prd));
+                {  // rt_clean: clean linear targets bound directly (instead of hashed / decoded)
+                    static uint64_t prc;
+                    if (gx2.rt_clean_binds != prc) WHBLogPrintf("[olive] RTCLEAN binds %llu", (unsigned long long)(gx2.rt_clean_binds - prc));
+                    prc = gx2.rt_clean_binds;
+                }
                 static uint64_t prq, pc16;
                 if (gx2.rtt_syncs != prtt || gx2.rtt_quant_draws != prq || gx2.clears16 != pc16)  // render-to-texture: syncs, the rounded copies, the last sync's texture / target
                     WHBLogPrintf("[olive] RTT syncs %llu quant %llu clears16 %llu | last tex fmt %08x %ux%u kind %04x | target %04x %ux%u",

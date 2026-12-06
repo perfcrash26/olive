@@ -61,6 +61,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `noaudiofast` | audio | audio out: the old limits (playback at most 0.5 % fast, 85 ms queued before dropping) instead of 3 % / 128 ms |
 | `audiodump` | audio | debug: write the AC97 and APU output (48 kHz stereo s16) to audio-ac97.raw / audio-apu.raw in the save folder |
 | `nogx2cache` | video | GX2 draws: every state setter and the context state each draw, two map lookups per texture, palettes hashed every draw, inputs packed bit by bit (G3 / G5 off) |
+| `nortclean` | video | GX2: a linear render target written back and unchanged since is hashed / decoded as a texture again instead of bound directly (A/B) |
 | `trapnowait` | video | experiment: MvC2 signal-only traps (5, command 1) do not wait for the submitter (D1 ceiling; not a default) |
 | `nofastmem` | jit | fastmem off: the checked memory path |
 | `nogpusplit` | video | GPU split off: one GPU thread parses and submits |

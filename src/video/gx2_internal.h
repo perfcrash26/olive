@@ -281,7 +281,10 @@ struct Gx2Renderer::Impl {
         bool has_q = false;
     };
     // a dirty target that is exactly this linear 32-bit texture (address, pitch, format), not the one being drawn
-    Target *direct_target(const Nv2a::TexView &t, uint32_t lo, const Target *drawing, bool swz_ok)
+    // rt_clean (marker nortclean: off): a linear target written back by a sync and not written since (its write-watch
+    // stamp unchanged) is still bound directly: its tiled copy holds the texels the write-back put in RAM (MvC2 samples
+    // its 640x480 0x1E target after the present: each use was a 1.2 MB hash plus a decode)
+    Target *direct_target(const Nv2a::TexView &t, uint32_t lo, const Target *drawing, bool swz_ok, Nv2a::RamWatch *rw)
     {
         if (t.dxt || t.bpp != 4) return nullptr;
         if (!t.linear_layout) {
@@ -301,9 +304,10 @@ struct Gx2Renderer::Impl {
         if (!(t.color == 0x12 || t.color == 0x1E)) return nullptr;
         for (auto &kv : targets) {
             Target &x = kv.second;
-            if (x.dirty && !x.swz && &x != drawing && x.addr == lo && x.guest.pitch * 4 == t.pitch && t.w <= x.guest.width &&
-                t.h <= x.guest.height)
-                return &x;
+            if (x.swz || &x == drawing || x.addr != lo || x.guest.pitch * 4 != t.pitch || t.w > x.guest.width || t.h > x.guest.height)
+                continue;
+            if (x.dirty) return &x;
+            if (owner->rt_clean && rw && x.stamp && x.stamp == rw->stamp(rw->ctx, x.addr, x.bytes) + 1) { owner->rt_clean_binds++; return &x; }
         }
         return nullptr;
     }

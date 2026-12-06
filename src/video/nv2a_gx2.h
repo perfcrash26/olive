@@ -76,6 +76,8 @@ public:
     // a linear 32-bit texture exactly over a GPU-written target samples the target's tiled copy: no sync, write-back,
     // hash or decode (MvC2 draws its scene into 640x480 at 01ea2000 and textures from it every frame). A/B: rttnodirect
     uint64_t rtt_direct_binds = 0;
+    bool rt_clean = true;           // a clean linear target unchanged since its write-back is bound directly (marker nortclean)
+    uint64_t rt_clean_binds = 0;    // binds of such targets (RTT line)
     // draws left to the software rasterizer, by reason: 0 swizzled target, 1 AA target, 2 occlusion query, 3 colour
     // format, 4 no colour DMA, 5 empty surface, 6 target not mappable (pitch / alignment), 7 texture shader mode,
     // 8 border / volume / depth texture, 9 shader compile; detail: the last value that refused
