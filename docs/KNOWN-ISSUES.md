@@ -1,0 +1,43 @@
+# olive: known issues
+
+## Unverified audit findings (2026-11-21): check after the cleanup
+- **JIT stores:** inline stores check only the first byte's page for code / watched pages. A store straddling into
+  a code or texture page leaves a stale block or texture (JIT store paths). Fix: trap the page below, or a second
+  compare.
+- **Kernel handles:** duplicated file handles close each other, because the reference count is never incremented
+  (handle duplication in `kernel_sync.cpp` / `kernel_file.cpp`).
+- **Save states:** they miss user APCs and the XBE remap, so a state taken with queued I/O completions hangs after
+  loading (`savestate.cpp`; needs state version 8). Relevant to R2 (device interfaces).
+- **Vblank:** `in_vblank_` is never cleared, so guest retrace loops can spin (`nv2a.cpp`).
+- **Texture cache:** it ignores the palette, so a PAL8 texture keeps stale colours after a palette change (GX2
+  texture key / hash).
+- **GX2 targets:**
+  - two render targets over the same bytes lose one pass;
+  - `clear_color`'s whole-surface test does not account for the pitch;
+  - the shared depth buffer and clears ignore the rectangle.
+- **APU** (`apu.cpp`):
+  - a zero-length SSL segment stalls a stream;
+  - envelope states 8-15 never release;
+  - the ADPCM cache key misses PSL_START changes.
+
+## GPU split (B1) audit items left open
+- **C4:** the parser advances the flip ring.
+- **C5:** vertex-buffer reuse against reads at submit time.
+- **H4:** CPU-side ring producers.
+- **P3:** occlusion waits happen one by one (B2).
+- **P4:** core-0 priorities (submitter and APU render).
+- **T3:** no race tooling (needs a host fake-backend TSan build).
+
+## Rendering
+- Halo's opening cutscene in Cemu shows a diagonal light wedge over the stars. Not checked on the console.
+
+## Tests and tools
+- **Cemu audio-hash flake:** one Cemu MvC2 check gave `apu f7bcff0a` (578176 words) instead of `4a1ca65b`
+  (578112 words). The display hash and a rerun matched. The hashed audio stretch ends at a wall-clock-dependent
+  point, because the report reads the mix buffer while the APU is still producing.
+  - Fix: hash a fixed number of samples.
+  - Until then, `tools/check-all.sh` reruns once on that value.
+- **Duplicate gates:** `fpbench_c` and `mb_x87_c` duplicate other gates since the inline x87 option was retired.
+- **Sampler:** its per-opcode attribution scans every block per sample (~30 s at the end of a Halo profile run).
+  It needs a sorted block index.
+- **Halo hash:** Halo's checkpoint hash at vblank 5600 varies run to run (timing), so only v4600 is a gate.
