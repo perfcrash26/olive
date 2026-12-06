@@ -13,4 +13,16 @@ cpu src/cpu/x86_decode
 cpu src/cpu/x86_interp
 cpu src/cpu/x86_x87
 cpu src/cpu/x86_sse
+jit src/jit/jit
+jit src/jit/code_area
+jit src/jit/natives
+jit src/jit/helpers
+jit src/jit/comp_alu
+jit src/jit/comp_sse
+jit src/jit/comp_x87
+jit src/jit/comp_x87_run
+jit src/jit/comp_x87_block
+jit src/jit/comp_emit
+jit src/jit/compile
+jit src/jit/x87_fast
 gate tests/replay/replay
