@@ -1,0 +1,9 @@
+# olive's library sources, the one list. Read by src/olive.cmake (the Wii U apps) and tools/srcs.sh
+# (the host builds in Docker: gates, pgraph tests, run-xbe, PPC tests, APU and texture tests).
+# <group> <path without .cpp, relative to the project root>
+#   cpu    the x86 CPU (decoder, interpreter, x87, SSE) and logging      -> olive_cpu
+#   jit    the PowerPC JIT, and src/hle: native routines and title profiles -> olive_jit
+#   core   machine, kernel HLE, devices, file system, save states, audio -> olive_core
+#   video  the NV2A front end and the software renderer                  -> olive_video
+#   gx2    the GX2 renderer (Wii U only; empty on other hosts)           -> olive_video
+#   gate   the gate runner and the replay engine                         -> olive_core
