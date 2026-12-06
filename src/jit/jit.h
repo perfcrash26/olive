@@ -66,7 +66,7 @@ struct Stats {
     uint64_t protect_changes = 0, store_patches = 0;  // W5: granule permission changes, bare store sites patched
     uint64_t mmio_patches = 0;  // fastmem sites that kept faulting (MMIO), patched into a branch to their slow stub
     uint64_t native_by[MAX_NATIVES] = {}, native_ref_by[MAX_NATIVES] = {};  // per installed routine (Jit::native_desc order)
-    uint32_t api_skips[8] = {}, api_calls[8] = {};  // T3a: skipped / all calls per apiskip bit position (Jit::api_skip)
+    uint32_t api_skips[API_SKIP_SLOTS] = {}, api_calls[API_SKIP_SLOTS] = {};  // T3a: skipped / all calls per apiskip bit position (Jit::api_skip)
     uint32_t fallback_forms[0x200 * 16] = {};  // the same by form: op * 16 + reg * 2 + (memory operand)
     // E0 (marker fbtime): x87 instructions in the interpreter fallback (h_interp) and the C x87 helper (h_x87), by
     // form (as x87_fb): calls, time base ticks in all, ticks in the interpreter's exec() alone
@@ -200,6 +200,7 @@ public:
     size_t native_count() const { return natives_.size(); }
     const NativeDesc &native_desc(int idx) const;
     const std::vector<ApiSkipDesc> &api_skip_table() const { return api_skips_; }
+    uint32_t *api_shadow(size_t i) { return api_shadow_[i].data(); }
     bool native_all = false;  // isolation harness (bench_blocks): every installed native regardless of the switches
     int native_exclude = -1;  // isolation harness: this installed native off
     int native_index(uint32_t eip) const;  // the installed routine for a block at eip (address + bytes), or -1
@@ -325,6 +326,7 @@ private:
     std::vector<uint8_t> native_ok_;  // per installed native: enabled by the defaults and the switches
     std::vector<std::string> native_on_, native_off_;
     std::vector<ApiSkipDesc> api_skips_;
+    std::vector<std::vector<uint32_t>> api_shadow_;  // INPUTS_SAME: per entry [0] = valid, then the inputs' words as in RAM
     void native_update();
     Memory *mem_ = nullptr;
     uint8_t *ram_ = nullptr;

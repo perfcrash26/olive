@@ -265,19 +265,19 @@ void stats_cpu(olive::Machine &m, PerfState &ps)
                             memcpy(pb, m.gpu.pstate_same_by, sizeof pb);
                         }
                         if (m.jit && m.jit->api_skip) {  // T3a
-                            static uint32_t pc[8], pk2[8];
+                            static uint32_t pc[x86::jit::API_SKIP_SLOTS], pk2[x86::jit::API_SKIP_SLOTS];
                             const auto &st = m.jit->stats;
                             char ab[300];
                             int ak = snprintf(ab, sizeof ab, "[olive] APISKIP calls/skipped:");
                             for (const auto &e : m.jit->api_skip_table()) {  // the title's entries whose bit is on
                                 if (!(m.jit->api_skip & e.bit)) continue;
                                 unsigned q = 0;
-                                while (q < 7 && !((e.bit >> q) & 1)) q++;
+                                while (q < x86::jit::API_SKIP_SLOTS - 1 && !((e.bit >> q) & 1)) q++;
                                 ak += snprintf(ab + ak, sizeof ab - ak, " %s %u/%u", e.name, st.api_calls[q] - pc[q], st.api_skips[q] - pk2[q]);
                                 if (ak > (int)sizeof ab - 40) break;
                             }
                             WHBLogPrintf("%s", ab);
-                            for (int q = 0; q < 8; q++) pc[q] = st.api_calls[q], pk2[q] = st.api_skips[q];
+                            for (unsigned q = 0; q < x86::jit::API_SKIP_SLOTS; q++) pc[q] = st.api_calls[q], pk2[q] = st.api_skips[q];
                         }
                         {  // T3 offline check: push-buffer jumps / subroutine calls / words inside called buffers, the command range
                             static uint64_t pj, pc, pw;

@@ -51,8 +51,12 @@ struct NativeDesc {
 //                 index >= split, split 0: always charge)
 //   DEVICE_FIELD  value = [esp + value_arg]; equal to [[table] + field]: skipped, charge
 //   ALWAYS        ceiling, TIMING ONLY (the call's work is missing): always returns, charge
+//   INPUTS_SAME   [esp + value_arg] == 0 and the guest bytes in ranges equal the copy taken when the call last ran:
+//                 skipped, charge. A miss copies the inputs, then the call runs; a call with a nonzero argument
+//                 forgets the copy (it changes state the skip does not see). For calls whose inputs almost always
+//                 repeat (D3DW input watch) and whose work is pushing those inputs again
 struct ApiSkipDesc {
-    enum Kind : uint8_t { STATE_TABLE, DEVICE_FIELD, ALWAYS };
+    enum Kind : uint8_t { STATE_TABLE, DEVICE_FIELD, ALWAYS, INPUTS_SAME };
     const char *name;
     uint32_t eip;
     uint8_t sig[16];
@@ -62,7 +66,10 @@ struct ApiSkipDesc {
     uint8_t index_from = 0, value_arg = 4;
     uint32_t bound = 0, table = 0, field = 0, split = 0;
     uint16_t charge = 0, charge_hi = 0;
+    const uint32_t (*ranges)[2] = nullptr;  // INPUTS_SAME: guest {address, bytes} (word multiples, 256 bytes at most)
+    uint8_t ranges_n = 0;
 };
+constexpr unsigned API_SKIP_SLOTS = 16;  // apiskip bits 1 .. 1 << 15
 
 // what native bodies may use from the JIT (set by the frontend through Jit::native_env)
 struct NativeEnv {

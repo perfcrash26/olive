@@ -42,13 +42,16 @@ void Compiler::emit_item(const Item &it)
 void Compiler::api_skip_check()
 {
     const ApiSkipDesc *e = nullptr;
-    for (const ApiSkipDesc &x : j.api_skip_table())
-        if (x.eip == b->eip && (j.api_skip & x.bit) && !e) e = &x;
+    size_t ei = 0;
+    for (size_t i = 0; i < j.api_skip_table().size(); i++) {
+        const ApiSkipDesc &x = j.api_skip_table()[i];
+        if (x.eip == b->eip && (j.api_skip & x.bit) && !e) e = &x, ei = i;
+    }
     if (!e) return;
     const uint8_t *h = c.mem->translate(e->eip, 16);
     if (!h || memcmp(h, e->sig, 16)) return;
     unsigned slot = 0;
-    while (slot < 7 && !((e->bit >> slot) & 1)) slot++;
+    while (slot < API_SKIP_SLOTS - 1 && !((e->bit >> slot) & 1)) slot++;
     auto count = [&](uint32_t *ctr) {
         li32(R12, (uint32_t)(uintptr_t)ctr);
         ppc_lwz(R11, R12, 0);
@@ -95,6 +98,53 @@ void Compiler::api_skip_check()
         ppc_cmp(0, T1, T4, 0);
         body.push_back(bc_fwd(BO_FALSE, CR_EQ));
         li(T3, (int16_t)e->charge);
+    } else if (e->kind == ApiSkipDesc::INPUTS_SAME) {
+        // host pointers of the inputs (fixed guest addresses: the mapping does not change) and of the shadow copy
+        std::vector<std::pair<const uint8_t *, uint32_t>> in;
+        for (uint32_t k = 0; k < e->ranges_n; k++) {
+            const uint8_t *p = c.mem->translate(e->ranges[k][0], e->ranges[k][1]);
+            if (!p) return;  // (before anything is emitted that needs undoing: count() above only counts the call)
+            in.push_back({p, e->ranges[k][1] / 4});
+        }
+        uint32_t *const sh = j.api_shadow(ei);
+        ppc_addi(T0, get(4), (int16_t)e->value_arg);
+        load(4, T0, T1);  // the argument
+        li32(T2, (uint32_t)(uintptr_t)sh);
+        ppc_cmpli(0, T1, 0, 0);
+        uint32_t *zero = bc_fwd(BO_TRUE, CR_EQ);
+        li(T0, 0);  // a nonzero argument: forget the copy, the call runs
+        ppc_stw(T0, T2, 0);
+        body.push_back(b_fwd());
+        bind(zero);
+        std::vector<uint32_t *> miss;
+        ppc_lwz(T0, T2, 0);
+        ppc_cmpli(0, T0, 1, 0);
+        miss.push_back(bc_fwd(BO_FALSE, CR_EQ));
+        uint32_t w = 1;
+        for (auto &r : in) {
+            li32(T3, (uint32_t)(uintptr_t)r.first);
+            for (uint32_t q = 0; q < r.second; q++, w++) {
+                ppc_lwz(T0, T3, (int16_t)(4 * q));
+                ppc_lwz(T1, T2, (int16_t)(4 * w));
+                ppc_cmp(0, T0, T1, 0);
+                miss.push_back(bc_fwd(BO_FALSE, CR_EQ));
+            }
+        }
+        li(T3, (int16_t)e->charge);
+        uint32_t *hit = b_fwd();
+        for (uint32_t *p : miss) bind(p);  // a miss: take the inputs, mark the copy valid, the call runs
+        w = 1;
+        for (auto &r : in) {
+            li32(T3, (uint32_t)(uintptr_t)r.first);
+            for (uint32_t q = 0; q < r.second; q++, w++) {
+                ppc_lwz(T0, T3, (int16_t)(4 * q));
+                ppc_stw(T0, T2, (int16_t)(4 * w));
+            }
+        }
+        li(T0, 1);
+        ppc_stw(T0, T2, 0);
+        body.push_back(b_fwd());
+        bind(hit);
     } else {  // ALWAYS: ceiling, timing only
         li(T3, (int16_t)e->charge);
     }

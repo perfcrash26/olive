@@ -25,6 +25,12 @@ void Jit::install_natives(const NativeDesc *d, size_t n)
 void Jit::install_api_skips(const ApiSkipDesc *d, size_t n, unsigned default_bits)
 {
     api_skips_.assign(d, d + n);
+    api_shadow_.assign(n, {});
+    for (size_t i = 0; i < n; i++) {
+        uint32_t words = 0;
+        for (uint32_t k = 0; k < d[i].ranges_n; k++) words += d[i].ranges[k][1] / 4;
+        api_shadow_[i].assign(1 + words, 0);
+    }
     api_skip = default_bits;
 }
 // a switch name matches a native by its name, its group, or a group above it ("halo" matches "halo.setrs")
