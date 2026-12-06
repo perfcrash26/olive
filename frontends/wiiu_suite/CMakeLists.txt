@@ -1,0 +1,11 @@
+cmake_minimum_required(VERSION 3.20)
+project(olivesuite C CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CONTENT_DIR "" CACHE PATH "suite folder (tools/build-suite.sh), bundled as /vol/content")
+include(${CMAKE_CURRENT_SOURCE_DIR}/../../src/olive.cmake)
+add_executable(olivesuite main.cpp)
+target_compile_options(olivesuite PRIVATE ${OLIVE_CXX})
+target_link_libraries(olivesuite PRIVATE olive_core)
+wut_create_rpx(olivesuite)
+wut_create_wuhb(olivesuite CONTENT ${CONTENT_DIR} NAME "olive suite" SHORTNAME "olive suite" AUTHOR "olive"
+                ICON "${CMAKE_CURRENT_SOURCE_DIR}/../wiiu_common/icon.png")
