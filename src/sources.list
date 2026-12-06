@@ -25,4 +25,11 @@ jit src/jit/comp_x87_block
 jit src/jit/comp_emit
 jit src/jit/compile
 jit src/jit/x87_fast
+jit src/hle/titles
+jit src/hle/xdk_d3d
+jit src/hle/xdk_xgraphics
+jit src/hle/bink_natives
+jit src/hle/titles/mvc2
+jit src/hle/titles/mvc2_setvs
+jit src/hle/titles/halo
 gate tests/replay/replay
