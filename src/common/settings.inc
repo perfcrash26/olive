@@ -80,6 +80,7 @@ SWITCH(MARKER, "mvnative", "jit", "MvC2 natives batch 2 on (off by default: +3 %
 SWITCH(MARKER, "nohalonative", "jit", "Halo natives batch (search loop, SetRenderState) run as guest code (A/B)")
 SWITCH(MARKER, "halosetrs", "jit", "Halo SetRenderState (0x1820f0) and vertex copy (0x53ed0) natives on (default off since kit ST2b: -2.9 % / -1.0 % without them)")
 SWITCH(MARKER, "noxgcopy", "jit", "Halo's D3D 64-byte movq / movntq copy loop runs as guest code (N6 A/B)")
+SWITCH(MARKER, "nocrtnative", "jit", "the MSVC C runtime natives (Halo floor 0x19e7b) run as guest code (A/B)")
 SWITCH(MARKER, "nommxjit", "jit", "MMX integer forms (movd, padd / psub, shifts, logic, unpack bytes, multiplies) through the interpreter (Bink A/B)")
 SWITCH(MARKER, "nonativedcbz", "jit", "the swizzle natives store without dcbz on whole destination lines (M1 A/B)")
 SWITCH(MARKER, "nox87inlinerun", "jit", "x87 run entry / commit through the C helpers (C1.1 A/B)")

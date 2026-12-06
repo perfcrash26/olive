@@ -57,6 +57,7 @@ void apply_jit_switches(olive::Machine &m)
         if (marker("noxgnative")) m.jit->native_switch("xg", false);
         if (marker("nonativedcbz")) m.jit->nenv.dcbz = false;
         if (marker("noxgcopy")) m.jit->native_switch("xgcopy", false);
+        if (marker("nocrtnative")) m.jit->native_switch("crt", false);  // MSVC C runtime natives (Halo floor) A/B
         if (marker("nohalonative")) m.jit->native_switch("halo", false);  // Halo natives batch A/B
         if (marker("halosetrs")) m.jit->native_switch("halo.setrs", true);  // ST2b A/B: Halo SetRenderState + vertex copy natives back on
         if (marker("mvnative")) m.jit->native_switch("mv.batch2", true);  // MvC2 natives batch 2 (off by default: slower on the console)

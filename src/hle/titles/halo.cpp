@@ -3,6 +3,7 @@
 #include "hle/titles.h"
 #include "hle/xdk.h"
 #include "hle/bink_natives.h"
+#include "hle/crt.h"
 
 #include <cmath>
 
@@ -375,7 +376,7 @@ uint32_t native_hvcopy(Cpu &c, uint32_t budget)
 }
 // ---- the profile. Natives in their table order (NATIVE line columns); groups: xgcopy (marker noxgcopy), halo
 // (marker nohalonative), halo.setrs (off since kit ST2b: -2.9 % / -1.0 % with them off; marker halosetrs), bink
-// (API level, not exact; marker binknative)
+// (API level, not exact; marker binknative), crt (MSVC C runtime floor; marker nocrtnative)
 namespace {
 const NativeDesc g_halo_natives[] = {
     {"xgcopy64", "xgcopy", 0x184420, {0x0f, 0x18, 0x46, 0x40, 0x0f, 0x18, 0x46, 0x60, 0x0f, 0x6f, 0x06, 0x0f, 0x6f, 0x4e, 0x08, 0x0f}, native_xgcopy64, 0},
@@ -388,6 +389,7 @@ const NativeDesc g_halo_natives[] = {
     {"bink_copy32", "bink", 0x1c8e20, {0x8b, 0x44, 0x24, 0x30, 0x8b, 0x4c, 0x24, 0x2c, 0x8b, 0x54, 0x24, 0x24, 0x68, 0x10, 0x09, 0x3b}, native_bink_copy32, NATIVE_DEFAULT_OFF | NATIVE_NOT_EXACT},
     {"bink_close", "bink", 0x1b9180, {0x53, 0x56, 0x8b, 0x74, 0x24, 0x0c, 0x33, 0xdb, 0x3b, 0xf3, 0x0f, 0x84, 0xf3, 0x00, 0x00, 0x00}, native_bink_close, NATIVE_DEFAULT_OFF | NATIVE_NOT_EXACT},
     {"bink_open", "bink", 0x1b83c0, {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x81, 0xec, 0x44, 0x04, 0x00, 0x00, 0x53, 0x56, 0x57, 0x33}, native_bink_open, NATIVE_DEFAULT_OFF | NATIVE_NOT_EXACT},
+    {"crt_floor", "crt", 0x19e7b, {0x55, 0x8b, 0xec, 0x51, 0x51, 0x53, 0x56, 0xbe, 0xff, 0xff, 0x00, 0x00, 0x56, 0xff, 0x35, 0x40}, native_crt_floor, 0, 200, g_crt_floor_tree, 3},
 };
 // T3a (off by default; run key apiskip): SetRenderState (states < 0x74: D3D's copy at 0x18f380 + 4 * state; 21
 // instructions for states < 0x52 (the push through 0x1820a0), else 12), the texture-stage setter (ecx stage, edx type:

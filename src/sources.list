@@ -29,6 +29,7 @@ jit src/hle/titles
 jit src/hle/xdk_d3d
 jit src/hle/xdk_xgraphics
 jit src/hle/bink_natives
+jit src/hle/crt_msvc
 jit src/hle/titles/mvc2
 jit src/hle/titles/mvc2_setvs
 jit src/hle/titles/halo
