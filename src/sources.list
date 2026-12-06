@@ -7,3 +7,5 @@
 #   video  the NV2A front end and the software renderer                  -> olive_video
 #   gx2    the GX2 renderer (Wii U only; empty on other hosts)           -> olive_video
 #   gate   the gate runner and the replay engine                         -> olive_core
+cpu src/common/log
+cpu src/common/fastcopy
