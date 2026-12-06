@@ -462,6 +462,8 @@ struct Gx2Renderer::Impl {
         bool has_tex = false;
     };
     std::map<TexKey, TexEntry> tex_cache;
+    // texceil8 (M1 ceiling, timing only): an I8 texture's first decoded copy by address / format / size
+    std::map<std::array<uint64_t, 3>, TexKey> ceil8;
     // texture fast map: a watched texture's identity -> its cached copy, valid at a page stamp (as tex_memo, for any
     // texture rather than each stage's last one)
     struct TexFast {

@@ -424,6 +424,7 @@ void stats_report(olive::Machine &m, PerfState &ps)
             ptick = m.tick_ticks, pcpu = m.cpu_ticks, pkc = m.kcall_ticks, ploops = m.sched_loops;
             stats_cpu(m, ps);  // bench_stats_cpu.cpp
             stats_video(m, ps);  // bench_stats_video.cpp
+            stats_prof(m);       // bench_stats_prof.cpp
             phash = gx2.hash_ticks, phb = gx2.hashed_bytes, pdec = gx2.decode_ticks;
             pvert = m.gpu.vertex_ticks, pverts = m.gpu.vertices, pflush = m.gpu.flush_ticks, ppush = m.gpu.pusher_ticks;
             pdraw = gx2.draw_ticks, psync = gx2.sync_ticks, psyncs = gx2.syncs, preloads = gx2.reloads, run_ticks = 0;

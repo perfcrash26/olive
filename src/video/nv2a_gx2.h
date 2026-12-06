@@ -119,6 +119,38 @@ public:
     void state_lost();  // GX2 was shut down / re-initialised (park): reload everything at the next draw  // G ceiling (marker gceilnotex): each stage reuses its first texture (timing only)
     bool gceil_nowait = false;  // G ceiling (marker gceilnowait): 7 of 8 syncs skip GX2DrawDone (timing only)
     uint32_t gceil_n = 0;
+    // ---- marker texprof (M1 data; gx2_prof.cpp): per guest texture (address, format word, size) in fixed slots that
+    // the submitter fills only with the marker on (one bool test per textured stage otherwise); the stats thread reads
+    // the plain counters (TEXUNW / TEX1E / TEXI8 / TEXI8F lines). Slots are never reused: the table fills, then texprof_full
+    struct TexProf {
+        uint32_t addr, fmt, wh, pitch, bytes;  // identity and layout (fmt: the stage's format method word)
+        uint8_t color;
+        uint8_t unw_why;    // why not watchable: bit 0 overlaps a render target, bit 1 outside RAM, bit 2 no RAM watch
+        uint8_t tg_match;   // the overlapping target: 2 same address and size, 1 same address, 0 partial
+        uint8_t npal;       // I8: distinct palettes seen (the last 16 remembered)
+        uint32_t tg_addr, tg_bytes, tg_fmt;  // the overlapping target (colour format | swizzled 0x100 | bytes per pixel << 12)
+        uint64_t uses;                       // stage binds that reached the texture cache (not render-target binds)
+        uint64_t unw_n, unw_ticks;           // hashed in full because not watchable (OSTime ticks)
+        uint64_t dec_n, dec_ticks, dswz_ticks;  // decodes (timebase ticks); I8: an 8-bit deswizzle of the same indices
+        uint64_t why[4];                     // decodes by reason: 0 new, 1 written (CPU / DMA), 2 palette only, 3 over a target
+        uint64_t chg_n, chg_bytes;           // I8 rewrites diffed against the last decode's indices, bytes changed
+        uint64_t pal_chg;                    // I8: binds with another palette than the texture's previous bind
+        uint32_t pal_last, pals[16];
+        uint8_t *shadow;                     // I8: the indices of the last decode (linear), for the diff
+        volatile uint32_t used;              // set last: the slot's identity is valid
+    };
+    static constexpr unsigned TEXPROF_N = 1024;
+    bool texprof = false;
+    TexProf *texprof_tab = nullptr;  // allocated at the first profiled draw (submitter)
+    uint64_t texprof_full = 0, texprof_shadow_bytes = 0;
+    // TEXI8F: I8 stage binds by filtering / addressing / combiner use: mag point / linear, min point / linear / with mips,
+    // mip levels > 1, U address mode 0..7, alpha test, alpha kill, colour key, blending
+    uint64_t i8f_binds = 0, i8f_mag[2] = {}, i8f_min[3] = {}, i8f_mips = 0, i8f_addr[8] = {}, i8f_atest = 0, i8f_akill = 0,
+             i8f_ckey = 0, i8f_blend = 0;
+    // marker texceil8 (M1 ceiling, TIMING ONLY: frames wrong): an I8 texture that misses the cache reuses the first copy
+    // decoded for its address / format / size (the watch check and hash stay, the decode goes)
+    bool texceil8 = false;
+    uint64_t texceil8_hits = 0;
     bool present_debug = false;  // clear blue around the frame (is the present drawn at all?)
     // the GX2 colour buffer over this guest address (nullptr if none was rendered); debug present
     const GX2ColorBuffer *target_at(uint32_t addr) const;
@@ -129,6 +161,11 @@ private:
     Impl *p_;
     bool draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const float *in, size_t n, unsigned prim,
                    const uint32_t *didx = nullptr, uint32_t imin = 0, uint32_t imax = 0);
+    // texprof (gx2_prof.cpp; only called with the marker on)
+    TexProf *texprof_at(const Nv2a::TexView &t, uint32_t tb, uint32_t bytes);
+    void texprof_hash(const Nv2a::TexView &t, uint32_t tb, uint32_t bytes, bool watchable, bool in_ram, bool has_watch, uint64_t ticks);
+    void texprof_decode(Nv2a &g, const Nv2a::TexView &t, uint32_t tb, uint32_t bytes, uint64_t palkey, uint64_t ticks);
+    void texprof_bind(const Nv2a::TexView &t, uint32_t tb, uint32_t bytes, uint64_t palkey, bool atest, bool blend);
     uint8_t *ram_ = nullptr;
     Nv2a *gpu_ = nullptr;
     unsigned since_flush_ = 0;

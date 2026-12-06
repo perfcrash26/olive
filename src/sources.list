@@ -60,5 +60,6 @@ gx2 src/video/nv2a_gx2
 gx2 src/video/gx2_shaders
 gx2 src/video/gx2_draw
 gx2 src/video/gx2_shader_cache
+gx2 src/video/gx2_prof
 gate src/core/gate
 gate tests/replay/replay

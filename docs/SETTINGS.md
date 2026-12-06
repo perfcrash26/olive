@@ -52,6 +52,8 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `gceilnodraw` | video | experiment: the submitter skips every GX2 draw (G ceiling: timing only, frames wrong; not a default) |
 | `gceilnowait` | video | experiment: GX2 syncs do not wait for the GPU (1 in 8 does; G ceiling: timing only, frames wrong; not a default) |
 | `gceilnotex` | video | experiment: GX2 draws reuse each stage's first texture, no texture lookups or decodes (G ceiling: timing only, frames wrong; not a default) |
+| `texprof` | bench | M1 data: per-texture counters on the submitter (TEXUNW / TEX1E / TEXI8 / TEXI8F lines; instrumentation, one kit run) |
+| `texceil8` | video | M1 ceiling, TIMING ONLY (frames wrong): an I8 texture that misses the cache reuses its first decoded copy (no I8 re-decode; not a default) |
 | `noaudiofast` | audio | audio out: the old limits (playback at most 0.5 % fast, 85 ms queued before dropping) instead of 3 % / 128 ms |
 | `audiodump` | audio | debug: write the AC97 and APU output (48 kHz stereo s16) to audio-ac97.raw / audio-apu.raw in the save folder |
 | `nogx2cache` | video | GX2 draws: every state setter and the context state each draw, two map lookups per texture, palettes hashed every draw, inputs packed bit by bit (G3 / G5 off) |

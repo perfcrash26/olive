@@ -492,10 +492,20 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
             const OSTime dt = OSGetSystemTime() - th;
             hash_ticks += dt;
             if (!valid) (watchable ? hasht_written : hasht_unwatch) += dt;  // G data: the time by reason
+            if (texprof && !valid) texprof_hash(t, tb, src_bytes, watchable, tb + (uint64_t)src_bytes <= g.ram_size, rw != nullptr, dt);
         }
         split(0);
         const Impl::TexKey key = {t.base, t.t[1], (uint64_t)t.w << 32 | t.h, hash, t.t[7], palkey};
         auto it = P.tex_cache.find(key);
+        // texceil8 (M1 ceiling, timing only): an I8 miss takes the first copy decoded at this address / format / size
+        const std::array<uint64_t, 3> ckey = {tb, t.t[1], (uint64_t)t.w << 32 | t.h};
+        if (texceil8 && t.color == 0x0B && it == P.tex_cache.end()) {
+            auto c = P.ceil8.find(ckey);
+            if (c != P.ceil8.end()) {
+                auto it2 = P.tex_cache.find(c->second);
+                if (it2 != P.tex_cache.end() && it2->second.has_tex) it = it2, texceil8_hits++;
+            }
+        }
         bool hit = it != P.tex_cache.end();
         if (hit && it->second.has_tex) {
             tx = it->second.tex;  // the same texture as last time: its GX2 setup too
@@ -521,6 +531,7 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
                 if (!e.mem) return false;  // out of GPU memory: this draw goes to the software renderer
                 P.tex_cache_bytes += e.size;
                 it = P.tex_cache.emplace(key, e).first;
+                if (texceil8 && t.color == 0x0B) P.ceil8[ckey] = key;
             }
             sf.image = it->second.mem;
             tx.viewNumMips = 1;
@@ -583,10 +594,12 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
             tex_uploads++;
             decode_ticks += OSGetSystemTime() - td;
             fmt_miss[fc]++, fmt_texels[fc] += t.w * t.h, fmt_ticks[fc] += __builtin_ppc_get_timebase() - fb;
+            if (texprof) texprof_decode(g, t, tb, src_bytes, palkey, __builtin_ppc_get_timebase() - fb);
         }
         split(2);
         if (gceil_notex) P.notex_tex[i] = tx, P.notex_have[i] = true;
         }  // memo_hit
+        if (texprof) texprof_bind(t, tb, src_bytes, palkey, S.alpha_test, blend);
         GX2Sampler smp;
         unsigned mag = (t.filter >> 24) & 0xF;
         GXT(GX2InitSampler(&smp, GX2_TEX_CLAMP_MODE_CLAMP, mag == 1 ? GX2_TEX_XY_FILTER_MODE_POINT : GX2_TEX_XY_FILTER_MODE_LINEAR));
