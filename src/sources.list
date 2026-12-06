@@ -32,4 +32,14 @@ jit src/hle/bink_natives
 jit src/hle/titles/mvc2
 jit src/hle/titles/mvc2_setvs
 jit src/hle/titles/halo
+video src/video/nv2a
+video src/video/pgraph
+video src/video/nv2a_split
+video src/video/wait_probe
+video src/video/bink_native
+video src/video/nv2a_render
+video src/video/sw_vertex
+video src/video/sw_raster
+video src/video/sw_texture
+video src/video/sw_combiners
 gate tests/replay/replay
