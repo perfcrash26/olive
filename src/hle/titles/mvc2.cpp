@@ -461,7 +461,8 @@ const NativeDesc g_mvc2_natives[] = {
 };
 // 0x287ee0(flags) with flags 0 pushes a constant-load header, 12 words from 0x291080 and four transposes of the matrix
 // at 0x291030 (210 guest instructions); its inputs repeat on 99.9 % of calls (Cemu D3DW input watch, kit t287w) and
-// skipping it on every call leaves the Cemu frames identical (kit t287c): bit 256 skips it when they repeat
+// skipping it on every call leaves the Cemu frames identical (kit t287c): bit 256 skips it when they repeat (default:
+// console kit t287k -6.1 %, every hash identical)
 const uint32_t g_t287_inputs[2][2] = {{0x291030, 0x40}, {0x291080, 0x30}};
 // T3a / T3b: SetVertexShader (bit 4, default: kit AS1 -6.8 %, display hashes identical: the device at [0x2930f8]
 // keeps the current handle at +0x380; 310 = the call's average, kit HF2), and the T3b ceilings (timing only)
@@ -487,7 +488,7 @@ namespace olive {
 namespace hle {
 extern const TitleProfile g_mvc2_profile;
 const TitleProfile g_mvc2_profile = {"MvC2", {0x43430007u}, x86::hle::g_mvc2_natives, sizeof x86::hle::g_mvc2_natives / sizeof x86::hle::g_mvc2_natives[0],
-                                     x86::hle::g_mvc2_api_skips, sizeof x86::hle::g_mvc2_api_skips / sizeof x86::hle::g_mvc2_api_skips[0], 4, false};
+                                     x86::hle::g_mvc2_api_skips, sizeof x86::hle::g_mvc2_api_skips / sizeof x86::hle::g_mvc2_api_skips[0], 4 | 256, false};
 }  // namespace hle
 }  // namespace olive
 namespace x86 {

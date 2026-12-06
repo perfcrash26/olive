@@ -208,7 +208,8 @@ public:
     unsigned x87_inline_mask = 15; // inline x87 forms outside runs (run key x87inl: 1 fld m32, 2 m64, 4 reg moves, 8 arith;
                                    // 15 default: console -2 % in MvC2 and Halo, no code churn; x87inl=0 for the C path)
     // T3a API skips (native_api.h ApiSkipDesc): the installed entries whose bit is set run; the title profile gives the
-    // default (MvC2: 4, SetVertexShader; kit AS1 -6.8 %, display hashes identical), run key apiskip=<bits> overrides
+    // default (MvC2: 4 | 256, SetVertexShader repeats, kit AS1 -6.8 %, and 0x287ee0 repeats, kit t287k -6.1 %; display
+    // hashes identical), run key apiskip=<bits> overrides
     unsigned api_skip = 0;
     bool byte_unary = true;        // E1: not / neg r/m8 compiled (marker nobyteunary: the interpreter, as before)
     bool mmx_store_helper = true;  // E1: MMX 8-byte stores off the fast path through h_store64, not the interpreter (marker nommxstore)

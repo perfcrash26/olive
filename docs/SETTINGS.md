@@ -128,7 +128,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `benchcap` | bench | blockbench: capture steps of 2 M guest instructions at most (default 300) |
 | `blockalign` | jit | compiled block starts aligned to this many bytes (4 / 16 / 32 / 64 / 128; default 64: the L2 line) |
 | `blockmax` | jit | guest instructions per compiled block at most (8..256; default 64) |
-| `apiskip` | jit | T3a, NOT hash-exact (frame comparison): repeated D3D state calls return at entry; bits 1 Halo SetRenderState, 2 Halo texture stage, 4 MvC2 SetVertexShader (default 4: MvC2 only; apiskip=0 = the strict exact build); T3b ceiling check, TIMING ONLY (draws go missing): 8 MvC2 Draw A, 16 Draw B, 32 0x287ee0, 64 SetVertexShader always; T3c ceiling, TIMING ONLY: 128 Halo DrawIndexedVertices 0x1842d0 always |
+| `apiskip` | jit | T3a, NOT hash-exact (frame comparison): repeated D3D state calls return at entry; bits 1 Halo SetRenderState, 2 Halo texture stage, 4 MvC2 SetVertexShader, 256 MvC2 0x287ee0 when its inputs repeat (the title profile gives the default: MvC2 260, Halo 0; apiskip=0 = the strict exact build); T3b ceiling check, TIMING ONLY (draws go missing): 8 MvC2 Draw A, 16 Draw B, 32 0x287ee0, 64 SetVertexShader always; T3c ceiling, TIMING ONLY: 128 Halo DrawIndexedVertices 0x1842d0 always |
 | `x87runmin` | jit | E3 A/B: the shortest x87 run compiled as a run (1..8; default 3, block runs min(it, 2)); 1 = single x87 instructions inline instead of the C helper |
 | `benchvar` | bench | benchvar=<names>: harness variants (base, nox87block, nox87runs, nox87lean; default base) |
 | `nativeoff` | jit | nativeoff=<names>: natives off by name, comma list (the NATIVE line's names; N0 per-native A/B) |
