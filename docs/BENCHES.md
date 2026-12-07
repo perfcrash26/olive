@@ -49,6 +49,13 @@ Frame dropping and other "low-quality tricks" (the `pipeline` marker) never coun
 | 2026-12-02 | kit SVS1: core 1 sampler, routine on / off | wall 23.39 vs 22.69 s; excluding the 0103d2f0 sampler glitch: generated code -1.75 s, our C +2.63 s (the routine costs ~1.5x the JIT code it replaces; its memory-access helpers st / push / ld / pop + memcpy ~70 % of its listed samples, x87 ops ~15 %) | — |
 | 2026-12-02 | kits SV2 / SV3 / SV4: B1 lean pass (ea93482), timebase split (16bbab6), per-callee timing + prefetch test (2f37f20) | SV2 on 19.59 vs off 18.79 s (+4.2 %, the lean pass changed nothing); SV3: the routine ~11.6 us a call, ~35 cycles a guest instruction (body 95 %, setup / x87 sync / entry small); SV4: prefetching its lines at entry cuts the body 12 % but the 34 serial dcbt cost more (on 19.54, prefetch 19.67, off 18.80): **memory-latency bound** | — |
 | 2026-12-06 | kit t287k: API skip INPUTS_SAME for MvC2 0x287ee0 (inputs repeat on 99.9 % of calls), then default (apiskip 4 -> 260) | base 16.14 / 16.06 s vs skip 15.11 / 15.15 s = **-6.1 %** (~59.5 fps, the 60 fps cap is 15.05 s); skip-always ceiling 15.09 s; every hash identical | — |
+| 2026-12-06 | kit t287d: 0x287ee0 input skip as the default (apiskip 260) | 15.20 / 15.08 s vs strict (apiskip 4) 16.01 s (-5.5..5.8 %), hashes identical | — |
+| 2026-12-06 | kits rcf1 / rcf2: x87 runs of rounding-independent forms enter with any RC / PC (8440351); x87live A/B | — | glitch state (save-7787) 71.5 -> 60.9 / 60.6 s (-15 %), ship 42.01 s; x87live +1.9 % (stays off) |
+| 2026-12-06 | kit flr1: MSVC floor native (3029299) | — | glitch state 55.44 / 54.98 vs off 60.93 / 60.81 s (-9.4 %), ship 41.66 s |
+| 2026-12-06 | kits haloagh1 / halomrg1 / mvc2fgt3: H1 x87 compare-idiom superblocks (c9a9d3d); H2 normalize native dropped | fights: neutral (15.41-15.50 s on and off) | glitch state 53.37 / 53.34 vs off 55.61 s (-4.0 %); ship 40.99 s; H2 was +0.9 % slower |
+| 2026-12-06 | kit mvc2agmk: agent-m push-word skips (bits 1024 / 2048; parked) | fights -0.5 / -0.9 %, every hash identical | — |
+| 2026-12-06 | kit mvc2ins1: ceilings texceil8 / vbceil (timing only) | texceil8 -1.2 / -1.5 %, vbceil 0 / -0.2 % (vertex copies off the critical path) | — |
+| 2026-12-06 | kit mvc2prf1 frametl: per-vblank timeline in fights | median core-1 run 12.0 ms; 6.7 % of vblanks > 20 ms (26.6 ms: core-1 run and submitter draw both up): heavy frames hold the average | — |
 
 Why fastmem was small: per 1000 guest instructions MvC2 makes 305 checked and 127 hoisted accesses. Fastmem saves
 about 2 PPC instructions per checked access, about 0.6 per guest instruction (~28 cycles each), so about 2 %. Lesson:
