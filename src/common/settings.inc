@@ -155,6 +155,7 @@ SWITCH(KEY, "pipevb", "video", "pipeline: how many vblanks guest time may run pa
 // ---- environment (host tools, PC / PPC tests)
 SWITCH(ENV, "OLIVE_JIT", "host", "olive_run: use the JIT (PowerPC hosts, e.g. qemu-ppc)")
 SWITCH(ENV, "OLIVE_GPU_THREAD", "host", "olive_run: the threaded GPU layout")
+SWITCH(ENV, "OLIVE_APU_LAG", "host", "olive_run: N = render each APU frame's voice jobs N frames after the walk (the core-0 render thread's lag, deterministic; 0 = same samples as inline)")
 SWITCH(ENV, "OLIVE_AC97STA", "host", "0: AC97 GLOB_STA without the channel interrupt bits (host A/B of marker noac97sta; tools/gate.sh passes it)")
 SWITCH(ENV, "OLIVE_WAITFAST", "host", "0: every wait ends the slice (host A/B of marker nowaitfast; tools/gate.sh passes it)")
 SWITCH(ENV, "OLIVE_NULLHW", "host", "olive_run: a null hardware renderer (GPU front end without drawing)")

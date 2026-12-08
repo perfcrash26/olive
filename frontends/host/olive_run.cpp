@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <deque>
 #include <map>
 #include <thread>
 #include <string.h>
@@ -305,6 +306,24 @@ int main(int argc, char **argv)
     if (getenv("OLIVE_VTXPROF"))
         m.gpu.prof_clock = [] { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     if (getenv("OLIVE_PCM_HASH")) m.ac97.hash_limit = strtoull(getenv("OLIVE_PCM_HASH"), 0, 0);
+    // OLIVE_APU_LAG=N: the APU split as on the Wii U's core-0 render thread, deterministically: each frame's voice jobs
+    // are rendered N frames (32 samples each) after the walk; the Wii U ring lets the render lag up to 32 frames, and
+    // voice_render reads guest sample memory when it runs. 0 = rendered at once (the same samples as unsplit)
+    if (const char *lag = getenv("OLIVE_APU_LAG")) {
+        static size_t lag_n = strtoull(lag, 0, 0);
+        static std::deque<std::vector<olive::Machine::VoiceJob>> lagq;
+        m.apu_split = true;
+        m.apu_handoff = [](std::vector<olive::Machine::VoiceJob> &jobs) {
+            lagq.emplace_back();
+            std::swap(lagq.back(), jobs);
+            while (lagq.size() > lag_n) {
+                m.apu_render_frame(lagq.front(), m.apu_keep_output ? &m.apu_out : nullptr);
+                lagq.pop_front();
+            }
+            return true;
+        };
+        printf("[host] APU render lag %zu frames\n", lag_n);
+    }
     // OLIVE_JIT: the x86 -> PowerPC JIT (PowerPC hosts, e.g. qemu-ppc)
     if (getenv("OLIVE_JIT")) printf("[host] JIT: %s\n", m.enable_jit() ? "on" : "unavailable");
     std::string err;
