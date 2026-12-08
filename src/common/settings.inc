@@ -68,6 +68,7 @@ SWITCH(MARKER, "x87ceil", "jit", "H-A ceiling, TIMING ONLY, not exact (frames wr
 SWITCH(MARKER, "noaudiofast", "audio", "audio out: the old limits (playback at most 0.5 % fast, 85 ms queued before dropping) instead of 3 % / 128 ms")
 SWITCH(MARKER, "audiodump", "audio", "debug: write the AC97 and APU output (48 kHz stereo s16) to audio-ac97.raw / audio-apu.raw in the save folder")
 SWITCH(MARKER, "nogx2cache", "video", "GX2 draws: every state setter and the context state each draw, two map lookups per texture, palettes hashed every draw, inputs packed bit by bit (G3 / G5 off)")
+SWITCH(MARKER, "nortclean", "video", "GX2: a linear render target written back and unchanged since is hashed / decoded as a texture again instead of bound directly (A/B)")
 SWITCH(MARKER, "trapnowait", "video", "experiment: MvC2 signal-only traps (5, command 1) do not wait for the submitter (D1 ceiling; not a default)")
 SWITCH(MARKER, "nofastmem", "jit", "fastmem off: the checked memory path")
 SWITCH(MARKER, "nogpusplit", "video", "GPU split off: one GPU thread parses and submits")

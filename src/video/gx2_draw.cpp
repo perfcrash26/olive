@@ -209,7 +209,7 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
                              : (t.dxt ? ((t.w + 3) / 4) * ((t.h + 3) / 4) * (t.color == 0x0C ? 8 : 16)
                                       : (t.linear_layout ? t.pitch * t.h : t.w * t.h * t.bpp)) * (S.tex_mode[i] == 2 ? t.d : 1);
             uint32_t lo = t.base & (g.ram_size - 1);
-            if (S.tex_mode[i] == 1 && (direct[i] = P.direct_target(t, lo, tg, rtt_swz))) continue;
+            if (S.tex_mode[i] == 1 && (direct[i] = P.direct_target(t, lo, tg, rtt_swz, g.ram_watch))) continue;
             if (S.tex_mode[i] == 1 && rtt_swz && (qtex[i] = P.rtt_quant(t, lo, tg))) { rtt_quant_draws++; continue; }
             if (P.overlaps_dirty(lo, lo + bytes)) {
                 for (auto &d : direct) d = nullptr;  // the sync writes every target back: decode as before

@@ -175,6 +175,7 @@ void apply_device_switches(olive::Machine &m)
     if (marker("vbceil")) gx2_renderer()->vbceil = true, WHBLogPrint("[olive] vbceil on (M2 ceiling, timing only)");
     if (marker("noaudiofast")) audio_ax::set_limits(1.005f, 4096), WHBLogPrint("[olive] noaudiofast: old audio limits");
     if (marker("audiodump")) g_audio_dump = true, WHBLogPrint("[olive] audiodump: device output to audio-ac97.raw / audio-apu.raw");
+    if (marker("nortclean")) gx2_renderer()->rt_clean = false, WHBLogPrint("[olive] nortclean: clean render targets hashed / decoded as textures again");
     if (marker("nogx2cache")) gx2_renderer()->gx2_cache = false, WHBLogPrint("[olive] nogx2cache: GX2 state every draw (G3 off)");
     if (marker("trapnowait")) m.gpu.trap_nowait = true, WHBLogPrint("[olive] trapnowait on (D1 experiment)");
     if (marker("pipeline")) m.gpu_pipeline = true, WHBLogPrint("[olive] gpu pipeline on");  // checklist A: one frame in flight
