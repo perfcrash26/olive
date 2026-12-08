@@ -287,6 +287,51 @@ void Machine::voice_fetch_setup(uint32_t va, ApuVoice &st)
     f.ch = stereo ? 2 : 1;
     f.sge = apu_regs_[PAPU_VPSGEADDR >> 2];
     f.page = ~0u, f.host = nullptr;
+    f.ncap = 0, f.cap_base = nullptr;
+}
+
+// A1: copy the bytes voice_sample reads for sample indices n0..n1 of the job's fetch k (the same addressing as its
+// byte_at) into the job; runs that overlap or touch the previous one are merged
+void Machine::voice_capture(VoiceJob &j, uint8_t k, uint32_t n0, uint32_t n1)
+{
+    ApuVoice::Fetch &f = j.fetch[k];
+    if (!f.ok || n1 < n0) return;
+    if (f.stream && n1 >= f.len) n1 = f.len ? f.len - 1 : 0;
+    uint32_t lo, hi;  // byte offsets [lo, hi)
+    const uint32_t ch = f.ch < 2 ? f.ch : 2;
+    if (f.container == 2) {
+        const uint32_t bs = 36 * (f.spb > ch ? f.spb : ch);
+        lo = f.base + (n0 / 64) * 36 * f.spb, hi = f.base + (n1 / 64) * 36 * f.spb + bs;
+    } else {
+        const uint32_t cb = f.container == 0 ? 1 : f.container == 1 ? 2 : 4;
+        lo = f.base + n0 * cb * f.spb, hi = f.base + n1 * cb * f.spb + ch * cb;
+    }
+    if (f.ncap) {  // merge with the last run when they overlap or touch
+        const unsigned r = f.ncap - 1;
+        const uint32_t rlo = f.cap_lo[r], rhi = rlo + f.cap_len[r];
+        if (lo >= rlo && lo <= rhi && hi > rhi && j.cap_used + (hi - rhi) <= VoiceJob::CAP_MAX &&
+            f.cap_off[r] + f.cap_len[r] == j.cap_used) {
+            lo = rhi;  // extend the last run in place (it ends the arena)
+        } else if (lo >= rlo && hi <= rhi) {
+            return;
+        }
+    }
+    const uint32_t n = hi - lo;
+    const bool extend = f.ncap && lo == f.cap_lo[f.ncap - 1] + f.cap_len[f.ncap - 1] &&
+                        f.cap_off[f.ncap - 1] + f.cap_len[f.ncap - 1] == j.cap_used;
+    if ((!extend && f.ncap >= 4) || j.cap_used + n > VoiceJob::CAP_MAX || n > 0xFFFF) { apu_cap_full++; return; }
+    uint8_t *d = j.cap + j.cap_used;
+    uint32_t page = ~0u;
+    const uint8_t *host = nullptr;
+    for (uint32_t o = lo; o < hi; o++) {
+        const uint32_t ad = f.stream ? f.phys + o : o, key = ad >> 12;
+        if (key != page) page = key, host = phys_ptr(f.stream ? key << 12 : (apu_rd32(f.sge + key * 8) & 0xFFFFF000u), 4096);
+        *d++ = host ? host[ad & 0xFFF] : 0;
+    }
+    if (extend) f.cap_len[f.ncap - 1] = (uint16_t)(f.cap_len[f.ncap - 1] + n);
+    else f.cap_lo[f.ncap] = lo, f.cap_len[f.ncap] = (uint16_t)n, f.cap_off[f.ncap] = j.cap_used, f.ncap++;
+    j.cap_used = (uint16_t)(j.cap_used + n);
+    apu_cap_bytes += n;
 }
 
 // one sample frame (both channels) at index n; false past the end of the data
@@ -297,6 +342,11 @@ bool Machine::voice_sample(ApuVoice &st, uint32_t n, float out[2])
     if (!f.ok || (f.stream && n >= f.len)) return false;
     const uint32_t container = f.container, ssize = f.ssize, spb = f.spb, ch = f.ch, base = f.base, phys_page = f.phys;
     auto byte_at = [&](uint32_t off) -> uint32_t {  // one 4 KB page cached (SGE pages, or the stream's memory)
+        if (f.cap_base) {  // A1: the bytes as they were when the walk ran
+            for (unsigned r = 0; r < f.ncap; r++)
+                if (off - f.cap_lo[r] < f.cap_len[r]) return f.cap_base[f.cap_off[r] + (off - f.cap_lo[r])];
+            apu_cap_miss++;
+        }
         uint32_t a = f.stream ? f.phys + off : off, key = a >> 12;
         if (key != f.page) {
             f.page = key;
@@ -606,6 +656,7 @@ void Machine::voice_advance(uint32_t v, VoiceJob &j)
         // G4: the resampling position in a register through the loop (in memory it stalled every sample on its own
         // store: a load-hit-store); novoicefast keeps writing it through
         double frac = st.frac;
+        bool wrapped = false;  // A1: the K1 walk passed the loop point
         j.gen = j.gen_loop = false;
         {  // K data: which voice frames take the E1 fast path, and why the others do not (counted in order)
             const double rch = (double)cbo + step * FRAME + 3.0;
@@ -633,7 +684,11 @@ void Machine::voice_advance(uint32_t v, VoiceJob &j)
                 j.nsamp = (uint8_t)FRAME;
                 for (unsigned i = 0; i < FRAME; i++) {
                     frac += step;
-                    while (frac >= 1.0) frac -= 1.0, cbo = cbo < ebo ? cbo + 1 : lbo;
+                    while (frac >= 1.0) {
+                        frac -= 1.0;
+                        if (cbo < ebo) cbo++;
+                        else cbo = lbo, wrapped = true;
+                    }
                 }
             }
         }
@@ -673,6 +728,40 @@ void Machine::voice_advance(uint32_t v, VoiceJob &j)
             }
         }
         st.frac = frac;
+        if (apu_capture && j.nsamp) {  // A1: the bytes the samples read, now (the render may run frames later)
+            j.cap_used = 0;
+            for (unsigned k = 0; k < j.nfetch; k++) j.fetch[k].ncap = 0;
+            if (j.gen && !j.gen_loop) {
+                voice_capture(j, 0, j.cbo0, cbo + 1);
+            } else if (j.gen) {  // K1: up to the end, then from the loop point (several passes: the whole loop)
+                const double reach = j.step * FRAME + 3.0;
+                if ((double)(j.ebo - j.lbo + 1) <= reach || j.lbo > j.ebo) {
+                    voice_capture(j, 0, j.lbo < j.cbo0 ? j.lbo : j.cbo0, j.ebo > cbo + 1 ? j.ebo : cbo + 1);
+                } else if (wrapped) {
+                    voice_capture(j, 0, j.cbo0, j.ebo);
+                    voice_capture(j, 0, j.lbo, cbo + 1 > j.lbo ? cbo + 1 : j.lbo);
+                } else {  // up to the end; b of a sample at the end reads the loop point
+                    voice_capture(j, 0, j.cbo0, cbo + 1 < j.ebo ? cbo + 1 : j.ebo);
+                    voice_capture(j, 0, j.lbo, j.lbo);
+                }
+            } else {  // the per-sample indices: runs of consecutive a / b per fetch
+                for (unsigned k = 0; k < j.nfetch; k++) {
+                    uint32_t r0 = 1, r1 = 0;
+                    auto add = [&](uint32_t n) {
+                        if (r0 <= r1 && n + 1 >= r0 && n <= r1 + 1) { if (n < r0) r0 = n; if (n > r1) r1 = n; return; }
+                        if (r0 <= r1) voice_capture(j, (uint8_t)k, r0, r1);
+                        r0 = r1 = n;
+                    };
+                    for (unsigned i = 0; i < j.nsamp; i++) {
+                        if (j.fetch_idx[i] != k) continue;
+                        add(j.a_idx[i]);
+                        if (j.b_ok[i]) add(j.b_idx[i]);
+                    }
+                    if (r0 <= r1) voice_capture(j, (uint8_t)k, r0, r1);
+                }
+            }
+            apu_cap_jobs++;
+        }
         apu_wr32(va + V_PAR_OFFSET, (rd(V_PAR_OFFSET) & 0xFF000000u) | (cbo & 0xFFFFFF));
     }
     // volumes into the mixbins: the registers as they are now
@@ -719,7 +808,7 @@ void Machine::voice_render(const VoiceJob &j, float mix[NBINS][FRAME], float out
             double fr;
             bool bok;
             if (j.gen) {
-                if (cur != 0) cur = 0, rv.rs.f = j.fetch[0];
+                if (cur != 0) cur = 0, rv.rs.f = j.fetch[0], rv.rs.f.cap_base = rv.rs.f.ncap ? j.cap : nullptr;
                 ai = gcbo, fr = gfrac, bok = true;
                 if (j.gen_loop) {  // K1: the walk wraps to the loop point past the end
                     bi = gcbo < j.ebo ? gcbo + 1 : j.lbo;
@@ -732,7 +821,7 @@ void Machine::voice_render(const VoiceJob &j, float mix[NBINS][FRAME], float out
                 }
             } else {
                 if (j.reset_at[i]) rv.rs.adpcm_valid = false;
-                if ((int)j.fetch_idx[i] != cur) cur = j.fetch_idx[i], rv.rs.f = j.fetch[cur];
+                if ((int)j.fetch_idx[i] != cur) cur = j.fetch_idx[i], rv.rs.f = j.fetch[cur], rv.rs.f.cap_base = rv.rs.f.ncap ? j.cap : nullptr;
                 ai = j.a_idx[i], bi = j.b_idx[i], fr = j.frac[i], bok = j.b_ok[i];
             }
             float a[2], b[2];

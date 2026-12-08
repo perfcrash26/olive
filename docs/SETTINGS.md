@@ -68,6 +68,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `trapnowait` | video | experiment: MvC2 signal-only traps (5, command 1) do not wait for the submitter (D1 ceiling; not a default) |
 | `nofastmem` | jit | fastmem off: the checked memory path |
 | `nogpusplit` | video | GPU split off: one GPU thread parses and submits |
+| `noapucapture` | audio | A/B: the core-0 APU render reads sample memory when it runs, not the bytes copied when the voice walk ran (default: copied) |
 | `noapucore0` | audio | APU render on the emulator thread instead of a core-0 thread |
 | `nonative` | jit | native routines off (recognized guest routines run as guest code) |
 | `noxgnative` | jit | the XGRAPHICS swizzle loop natives off (G7 A/B) |
@@ -158,6 +159,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 |---|---|---|
 | `OLIVE_JIT` | host | olive_run: use the JIT (PowerPC hosts, e.g. qemu-ppc) |
 | `OLIVE_GPU_THREAD` | host | olive_run: the threaded GPU layout |
+| `OLIVE_APU_NOCAP` | host | olive_run: voice jobs read sample memory at render time (marker noapucapture on the Wii U) |
 | `OLIVE_APU_LAG` | host | olive_run: N = render each APU frame's voice jobs N frames after the walk (the core-0 render thread's lag, deterministic; 0 = same samples as inline) |
 | `OLIVE_AC97STA` | host | 0: AC97 GLOB_STA without the channel interrupt bits (host A/B of marker noac97sta; tools/gate.sh passes it) |
 | `OLIVE_WAITFAST` | host | 0: every wait ends the slice (host A/B of marker nowaitfast; tools/gate.sh passes it) |

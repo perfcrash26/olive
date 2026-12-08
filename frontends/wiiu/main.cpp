@@ -146,6 +146,7 @@ int emu_thread(int, const char **)
     apply_bink_switches(m);
     // step 2: the sample work on a core-0 thread, by default (console MvC2 -2.3 %; marker noapucore0:
     // off). The listening check waits for full speed (scratch/xbox-followups.md)
+    if (marker("noapucapture")) m.apu_capture = false, WHBLogPrint("[olive] noapucapture on (A/B)");
     if (!marker("noapucore0")) {
         static uint8_t apu_stack[64 * 1024] __attribute__((aligned(16)));
         m.apu_split = true;
@@ -536,6 +537,10 @@ int main(int, char **)
         if (audio && ms_since(aud_at) >= 5000) {
             char b[200];
             if (audio_ax::stats(b, sizeof b) > 0) WHBLogPrintf("[olive] AUDIO%s", b);
+            static uint64_t pcj, pcb, pcf, pcm;
+            WHBLogPrintf("[olive] APUCAP jobs %llu, bytes %llu, runs not fitting %llu, bytes read live %llu", (unsigned long long)(g_m->apu_cap_jobs - pcj),
+                         (unsigned long long)(g_m->apu_cap_bytes - pcb), (unsigned long long)(g_m->apu_cap_full - pcf), (unsigned long long)(g_m->apu_cap_miss - pcm));
+            pcj = g_m->apu_cap_jobs, pcb = g_m->apu_cap_bytes, pcf = g_m->apu_cap_full, pcm = g_m->apu_cap_miss;
             aud_at = OSGetSystemTime();
         }
         g_main_stage = 3;

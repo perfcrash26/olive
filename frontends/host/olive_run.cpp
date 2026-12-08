@@ -309,6 +309,7 @@ int main(int argc, char **argv)
     // OLIVE_APU_LAG=N: the APU split as on the Wii U's core-0 render thread, deterministically: each frame's voice jobs
     // are rendered N frames (32 samples each) after the walk; the Wii U ring lets the render lag up to 32 frames, and
     // voice_render reads guest sample memory when it runs. 0 = rendered at once (the same samples as unsplit)
+    if (getenv("OLIVE_APU_NOCAP")) m.apu_capture = false;
     if (const char *lag = getenv("OLIVE_APU_LAG")) {
         static size_t lag_n = strtoull(lag, 0, 0);
         static std::deque<std::vector<olive::Machine::VoiceJob>> lagq;
@@ -409,6 +410,8 @@ int main(int argc, char **argv)
                m.gpu.vertices ? (double)m.gpu.vertex_ticks / m.gpu.vertices : 0.0);
     printf("[host] apu: %llu frames, %llu samples mixed, %llu non-zero, %zu voices seen\n", (unsigned long long)m.apu_frames_,
            (unsigned long long)m.apu_words, (unsigned long long)m.apu_nonzero, m.apu_voices_.size());
+    printf("[host] apu capture: %llu jobs, %llu bytes, %llu runs not fitting, %llu bytes read live\n", (unsigned long long)m.apu_cap_jobs,
+           (unsigned long long)m.apu_cap_bytes, (unsigned long long)m.apu_cap_full, (unsigned long long)m.apu_cap_miss);
     if (m.gpu.method_hist) {  // OLIVE_METHODHIST: the most called methods
         std::vector<std::pair<uint64_t, uint32_t>> top;
         for (uint32_t i = 0; i < 0x800; i++)

@@ -279,6 +279,13 @@ public:
             uint32_t container = 0, ssize = 0, spb = 1, ch = 1, base = 0, phys = 0, len = 0, sge = 0;
             uint32_t page = ~0u;  // the 4 KB page cached in host
             const uint8_t *host = nullptr;
+            // A1 (apu_capture): the sample bytes a job reads, copied when the walk ran (core 1): up to 4 runs of
+            // bytes by fetch offset, stored in the job's cap[] (cap_base set by voice_render). The hardware reads
+            // sample memory at frame time; the core-0 render runs up to 32 frames later, after the game rewrote it
+            uint8_t ncap = 0;
+            uint32_t cap_lo[4] = {};
+            uint16_t cap_len[4] = {}, cap_off[4] = {};
+            const uint8_t *cap_base = nullptr;
         } f;
     };
     std::map<uint32_t, ApuVoice> apu_voices_;
@@ -335,7 +342,14 @@ public:
         bool gen_loop = false;  // K1 (voice_loopfast): a looping buffer's frame that crosses its end: wrap to lbo past ebo
         uint32_t cbo0 = 0, ebo = 0, lbo = 0;
         double frac0 = 0, step = 0;
+        static constexpr unsigned CAP_MAX = 1536;  // A1: captured sample bytes (MvC2's mix voice: 132 a frame)
+        uint16_t cap_used = 0;
+        uint8_t cap[CAP_MAX];
     };
+    bool apu_capture = true;  // A1 (marker noapucapture): jobs carry their sample bytes (voice_advance copies them)
+    uint64_t apu_cap_jobs = 0, apu_cap_bytes = 0, apu_cap_full = 0;  // core 1: jobs captured, bytes, runs that did not fit
+    uint64_t apu_cap_miss = 0;  // render side: bytes read live from guest memory although the job was captured
+    void voice_capture(VoiceJob &j, uint8_t k, uint32_t n0, uint32_t n1);  // sample indices n0..n1 of fetch k
     bool apu_split = false;
     // K data: voice frames by fast-path outcome: 0 taken, 1 fast path off, 2 no valid fetch, 3 pitch step >= 4096,
     // 4 a loop point inside the frame, 5 the end inside the frame (one-shot), 6 a stream segment end inside the frame
