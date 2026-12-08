@@ -63,6 +63,7 @@ SWITCH(MARKER, "texprof", "bench", "M1 data: per-texture counters on the submitt
 SWITCH(MARKER, "vtxprof", "bench", "M2 data: direct-array ranges, constant blocks and program records on the submitter (VBREUSE / VBKIND / VBDYN / VSCONST / VPROG lines; instrumentation)")
 SWITCH(MARKER, "texceil8", "video", "M1 ceiling, TIMING ONLY (frames wrong): an I8 texture that misses the cache reuses its first decoded copy (no I8 re-decode; not a default)")
 SWITCH(MARKER, "vbceil", "video", "M2 ceiling, TIMING ONLY (frames wrong): every direct vertex range is cached and a cached copy always reused (not a default)")
+SWITCH(MARKER, "nopresentonce", "video", "A/B: the GamePad present flushes the frame from the CPU cache again (default: it reuses the TV present's flush)")
 SWITCH(MARKER, "trapprof", "bench", "B3 data: per signal trap the submitter backlog and the parser wait (histogram), the submitter work by record type meanwhile (TRAPPROF line; instrumentation)")
 SWITCH(MARKER, "x87flow", "bench", "H-A data: x87 run start / commit sites and the edges between them (X87EDGE / X87TRACE / X87SPILL lines; instrumentation)")
 SWITCH(MARKER, "x87ceil", "jit", "H-A ceiling, TIMING ONLY, not exact (frames wrong): run commits before a static block exit keep only doubles, TOP and tags; the next run's entry takes them unchecked (not a default)")

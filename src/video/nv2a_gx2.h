@@ -99,8 +99,11 @@ public:
     bool debug_nodepth = false;  // diagnostics: never bind the depth buffer
     // stage 2a present (GPU thread): draw a guest frame (B,G,R,A bytes, linear rows of `pitch` bytes) into dst,
     // 4:3 letterboxed and cleared black around it, in dst's context state (WHBGfx's TV / DRC one)
-    bool present(const uint8_t *image, unsigned w, unsigned h, unsigned pitch, GX2ColorBuffer *dst, void *dst_ctx);
+    // again: the same image as the previous call (the second screen): its copy and the CPU cache flush are reused
+    bool present(const uint8_t *image, unsigned w, unsigned h, unsigned pitch, GX2ColorBuffer *dst, void *dst_ctx, bool again = false);
     uint64_t presents = 0, present_copies = 0;  // present_copies: frames copied first (pitch / alignment)
+    uint64_t present_ticks = 0, present_reuses = 0;  // time in present (both screens); second screens that reused the flush
+    bool present_once = true;  // marker nopresentonce: flush the frame for each screen again (A/B)
     // W13: compiled shader pairs kept across runs (gx2_shader_cache.cpp); counters for the SHADER line
     bool shader_cache = true;  // marker noshadercache: off
     void shader_cache_load(const std::string &path);  // before any draw

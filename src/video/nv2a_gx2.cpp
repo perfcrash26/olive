@@ -309,10 +309,17 @@ bool Gx2Renderer::clear_color(Nv2a &g, int x0, int y0, int x1, int y1, uint32_t 
 
 void Gx2Renderer::state_lost() { p_->state_valid = false; }
 
-bool Gx2Renderer::present(const uint8_t *image, unsigned w, unsigned h, unsigned pitch, GX2ColorBuffer *dst, void *dst_ctx)
+bool Gx2Renderer::present(const uint8_t *image, unsigned w, unsigned h, unsigned pitch, GX2ColorBuffer *dst, void *dst_ctx, bool again)
 {
     Impl &P = *p_;
     if (P.failed || !image || !w || !h || !dst) return false;
+    const OSTime pt0 = OSGetSystemTime();
+    struct PresentTimer {
+        uint64_t &acc; OSTime t0;
+        ~PresentTimer() { acc += OSGetSystemTime() - t0; }
+    } present_timer{present_ticks, pt0};
+    static const uint8_t *last_image = nullptr, *last_src = nullptr;  // the previous call's frame and what was flushed
+    again = again && image == last_image && last_src;
     if (!P.ctx && !P.init()) { P.failed = true; return false; }
     static const char *PRESENT_PS =
         // every output of VERTEX_SHADER up to v_t0, in order: the inputs pair up by position
@@ -335,7 +342,8 @@ bool Gx2Renderer::present(const uint8_t *image, unsigned w, unsigned h, unsigned
     sf.tileMode = GX2_TILE_MODE_LINEAR_ALIGNED;
     GX2CalcSurfaceSizeAndAlignment(&sf);
     const uint8_t *src = image;
-    if (sf.pitch * 4 != pitch || ((uintptr_t)image & (sf.alignment - 1))) {
+    if (again) src = last_src, present_reuses++;  // copied and flushed for the first screen just before
+    else if (sf.pitch * 4 != pitch || ((uintptr_t)image & (sf.alignment - 1))) {
         static uint8_t *copy = nullptr;
         static uint32_t copy_size = 0;
         if (copy_size < sf.imageSize) {
@@ -356,8 +364,11 @@ bool Gx2Renderer::present(const uint8_t *image, unsigned w, unsigned h, unsigned
     tx.viewNumSlices = 1;
     tx.compMap = 0x00010203;
     GX2InitTextureRegs(&tx);
-    DCFlushRange((void *)src, sf.imageSize);  // CPU-drawn parts (and the copy) reach memory
-    GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_TEXTURE), (void *)src, sf.imageSize);
+    if (!again) {
+        DCFlushRange((void *)src, sf.imageSize);  // CPU-drawn parts (and the copy) reach memory
+        GX2Invalidate((GX2InvalidateMode)(GX2_INVALIDATE_MODE_CPU | GX2_INVALIDATE_MODE_TEXTURE), (void *)src, sf.imageSize);
+    }
+    last_image = image, last_src = src;
     GX2Sampler smp;
     GX2InitSampler(&smp, GX2_TEX_CLAMP_MODE_CLAMP, GX2_TEX_XY_FILTER_MODE_LINEAR);
 

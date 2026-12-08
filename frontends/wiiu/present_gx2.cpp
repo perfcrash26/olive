@@ -63,8 +63,10 @@ void present_frame(olive::Machine &m)
                      tv ? tv->surface.height : 0);
         logged = true;
     }
-    if (gx2.present(p, w, h, pitch, WHBGfxGetTVColourBuffer(), WHBGfxGetTVContextState())) WHBGfxFinishRenderTV();
-    if (gx2.present(p, w, h, pitch, WHBGfxGetDRCColourBuffer(), WHBGfxGetDRCContextState())) WHBGfxFinishRenderDRC();
+    const bool tv = gx2.present(p, w, h, pitch, WHBGfxGetTVColourBuffer(), WHBGfxGetTVContextState());
+    if (tv) WHBGfxFinishRenderTV();
+    // the GamePad: the same frame, no CPU writes in between (this thread): the TV's flush covers it
+    if (gx2.present(p, w, h, pitch, WHBGfxGetDRCColourBuffer(), WHBGfxGetDRCContextState(), tv && gx2.present_once)) WHBGfxFinishRenderDRC();
     GX2SwapScanBuffers();
     GX2Flush();
     static bool on;

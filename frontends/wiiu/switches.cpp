@@ -170,6 +170,7 @@ void apply_device_switches(olive::Machine &m)
     if (marker("gceilnodraw")) m.gpu.gceil_nodraw = true, WHBLogPrint("[olive] gceilnodraw on (G ceiling, timing only)");
     if (marker("gceilnowait")) gx2_renderer()->gceil_nowait = true, WHBLogPrint("[olive] gceilnowait on (G ceiling, timing only)");
     if (marker("gceilnotex")) gx2_renderer()->gceil_notex = true, WHBLogPrint("[olive] gceilnotex on (G ceiling, timing only)");
+    if (marker("nopresentonce")) gx2_renderer()->present_once = false, WHBLogPrint("[olive] nopresentonce on (A/B)");
     if (marker("texprof")) gx2_renderer()->texprof = true, WHBLogPrint("[olive] texprof on (M1 data)");
     if (marker("vtxprof")) gx2_renderer()->vtxprof = true, WHBLogPrint("[olive] vtxprof on (M2 data)");
     if (marker("texceil8")) gx2_renderer()->texceil8 = true, WHBLogPrint("[olive] texceil8 on (M1 ceiling, timing only)");
