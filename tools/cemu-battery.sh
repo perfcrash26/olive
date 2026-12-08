@@ -28,7 +28,7 @@ $D run -d --name "$NAME" --platform linux/amd64 --shm-size 1g --init -e CEMU_COD
   cemu-codegen:latest sleep infinity >/dev/null || exit 1
 $D exec -u 0 "$NAME" mkdir -p "$SD"
 eval "$PREP" || { echo "prep failed"; exit 1; }
-$D exec -u 0 "$NAME" sh -c "rm -f $SD/battery-$ID.txt $SD/battery-$ID-pending.txt; touch $SD/battery-norelaunch; chown -R cemu $SD"
+$D exec -u 0 "$NAME" sh -c "rm -f $SD/$ID.nxt $SD/$ID.pnd; touch $SD/battery-norelaunch; chown -R cemu $SD"
 OUT="out/runs/battery-$(date +%Y%m%d-%H%M%S)-$ID"; mkdir -p "$OUT"
 echo "battery $ID: $N runs on $CTX -> $OUT"
 for n in $(seq 1 "$N"); do

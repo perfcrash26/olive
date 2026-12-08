@@ -2,7 +2,7 @@
 
 Speed is measured on the console only. Cemu runs code-area code at a different relative speed. Each measurement
 is a battery kit: one app runs its runs in sequence and sends RESULT lines over UDP, and also writes them to
-`sd:/wiiu/olive/battery-<id>-results.txt`. A change counts only with an A/B in the same kit, at least twice each.
+`sd:/wiiu/olive/<id>.res` (before 2026-12-07: `battery-<id>-results.txt`). A change counts only with an A/B in the same kit, at least twice each.
 Frame dropping and other "low-quality tricks" (the `pipeline` marker) never count as speed.
 
 ## Workloads

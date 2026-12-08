@@ -4,12 +4,12 @@
 // ---- battery: /vol/content/battery.cfg lists runs, one per launch (fresh process each, scratch/battery-apps-howto.md):
 //   battery=<id>
 //   run=<name> <marker> <marker> ...
-// A run's markers act like content marker files. sd:/wiiu/olive/battery-<id>.txt holds the next run's number,
+// A run's markers act like content marker files. sd:/wiiu/olive/<id>.nxt holds the next run's number,
 // written before the run starts (a run that hangs is skipped on the next launch). After a run: SYSRelaunchTitle for
 // the next one, SYSLaunchMenu after the last (or always, with sd:/wiiu/olive/battery-norelaunch: Cemu harness).
 std::string g_bat_id, g_bat_name;
-// every RESULT line also goes to the card (battery-<id>-results.txt): a dead UDP listener loses nothing
-// a profiling run's whole log also goes to the card (battery-<id>-<run>-log.txt): UDP drops lines under load
+// every RESULT line also goes to the card (<id>.res; short distinct names: FAT 8.3 aliases): a dead UDP listener loses nothing
+// a profiling run's whole log also goes to the card (<id>-<run>.log): UDP drops lines under load
 // (the sampler reports were lost in two console runs). Markers sampler / cardlog
 FILE *g_cardlog;
 OSMutex g_cardlog_mx;
@@ -27,7 +27,7 @@ void cardlog_handler(const char *msg)
 void cardlog_open(const std::string &id, const std::string &run)
 {
     OSInitMutex(&g_cardlog_mx);
-    g_cardlog = fopen(("/vol/external01/wiiu/olive/battery-" + (id.empty() ? std::string("x") : id) + "-" + (run.empty() ? std::string("run") : run) + "-log.txt").c_str(), "w");
+    g_cardlog = fopen(("/vol/external01/wiiu/olive/" + (id.empty() ? std::string("x") : id) + "-" + (run.empty() ? std::string("run") : run) + ".log").c_str(), "w");
     if (g_cardlog) WHBAddLogHandler(cardlog_handler);
 }
 void cardlog_close()
@@ -42,7 +42,7 @@ void cardlog_close()
 void bat_result_to_card(const std::string &line)
 {
     if (g_bat_id.empty()) return;
-    if (FILE *f = fopen(("/vol/external01/wiiu/olive/battery-" + g_bat_id + "-results.txt").c_str(), "a")) {
+    if (FILE *f = fopen(("/vol/external01/wiiu/olive/" + g_bat_id + ".res").c_str(), "a")) {
         fputs(line.c_str(), f);
         fputc('\n', f);
         fclose(f);
@@ -77,7 +77,7 @@ void battery_setup()
     fclose(f);
     if (g_bat_id.empty() || runs.empty()) return;
     g_bat_n = (int)runs.size();
-    const std::string state = "/vol/external01/wiiu/olive/battery-" + g_bat_id + ".txt";
+    const std::string state = "/vol/external01/wiiu/olive/" + g_bat_id + ".nxt";
     int next = 0;
     if (FILE *s = fopen(state.c_str(), "r")) {
         if (fscanf(s, "%d", &next) != 1) next = 0;
@@ -86,7 +86,7 @@ void battery_setup()
     if (next < 0 || next >= g_bat_n) next = 0;
     g_bat_run = next;
     // a run that left its crash marker never ended: crashed or hung (as pcsx_rearmed's bench and citra's battery)
-    g_bat_pending = "/vol/external01/wiiu/olive/battery-" + g_bat_id + "-pending.txt";
+    g_bat_pending = "/vol/external01/wiiu/olive/" + g_bat_id + ".pnd";
     if (FILE *pf = fopen(g_bat_pending.c_str(), "r")) {
         char was[128] = {};
         if (fgets(was, sizeof was, pf)) {
