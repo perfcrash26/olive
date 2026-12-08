@@ -56,15 +56,16 @@ void stats_video(olive::Machine &m, PerfState &ps)
                 pzf = m.gpu.zeta_fills, pzd = m.gpu.zeta_deferred;
                 WHBLogPrintf("%s", b);
                 {
-                    static uint64_t psct, pswt, pst, ppt, ppr;
-                    WHBLogPrintf("[olive] CLEAR ms: gpu colour %llu, guest zeta fills %llu | SYNC ms: total %llu, copies queued %llu, GPU wait %llu | PRESENT ms %llu (reused flushes %llu)",
+                    static uint64_t psct, pswt, pst, ppt, ppr, psfs;
+                    WHBLogPrintf("[olive] CLEAR ms: gpu colour %llu, guest zeta fills %llu | SYNC ms: total %llu, copies queued %llu, GPU wait %llu | PRESENT ms %llu (reused flushes %llu) | sync flushes skipped %llu",
                                  (unsigned long long)OSTicksToMilliseconds(m.gpu.hw_clear_ticks - phct),
                                  (unsigned long long)OSTicksToMilliseconds(m.gpu.zeta_fill_ticks - pzft),
                                  (unsigned long long)OSTicksToMilliseconds(gx2.sync_ticks - pst),
                                  (unsigned long long)OSTicksToMilliseconds(gx2.sync_copy_ticks - psct),
                                  (unsigned long long)OSTicksToMilliseconds(gx2.sync_wait_ticks - pswt),
-                                 (unsigned long long)OSTicksToMilliseconds(gx2.present_ticks - ppt), (unsigned long long)(gx2.present_reuses - ppr));
-                    ppt = gx2.present_ticks, ppr = gx2.present_reuses;
+                                 (unsigned long long)OSTicksToMilliseconds(gx2.present_ticks - ppt), (unsigned long long)(gx2.present_reuses - ppr),
+                                 (unsigned long long)(gx2.sync_flush_skips - psfs));
+                    ppt = gx2.present_ticks, ppr = gx2.present_reuses, psfs = gx2.sync_flush_skips;
                     phct = m.gpu.hw_clear_ticks, pzft = m.gpu.zeta_fill_ticks;
                     pst = gx2.sync_ticks, psct = gx2.sync_copy_ticks, pswt = gx2.sync_wait_ticks;
                 }

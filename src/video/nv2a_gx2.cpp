@@ -109,6 +109,7 @@ void Gx2Renderer::sync()
     // stack and heap between them, and invalidating those dropped its unwritten cache lines (console crash
     // only; Cemu has no caches). The CPU's pending writes there go out first so they cannot land later.
     std::vector<Impl::Target *> copied;
+    Nv2a::RamWatch *rw0 = gpu_ ? gpu_->ram_watch : nullptr;
     const uint32_t hold = g_flip_hold.load(std::memory_order_acquire);  // O2b: the frame on screen while a flip is pending
     for (auto &kv : p_->targets) {
         Impl::Target &t = kv.second;
@@ -117,7 +118,12 @@ void Gx2Renderer::sync()
         if (hold && t.dirty && hold >= t.addr && hold < t.addr + t.bytes) { held_syncs++; continue; }
         if (t.dirty) {
             const uint32_t gb = t.swz ? t.guest.imageSize : t.bytes;  // swizzled: into the staging copy
-            if (!t.swz) DCFlushRange(t.guest.image, t.bytes);
+            // the CPU's pending writes go out first so they cannot land on the copy later; none if no CPU writer
+            // touched the target's pages since the last write-back (the watch stamp; host writers report theirs)
+            if (!t.swz) {
+                if (sync_noflush && rw0 && t.stamp && t.stamp == rw0->stamp(rw0->ctx, t.addr, t.bytes) + 1) sync_flush_skips++;
+                else DCFlushRange(t.guest.image, t.bytes);
+            }
             GX2Invalidate(GX2_INVALIDATE_MODE_COLOR_BUFFER, t.cb.surface.image, t.cb.surface.imageSize);
             p_->seg_begin();
             GX2CopySurface(&t.cb.surface, 0, 0, &t.guest, 0, 0);

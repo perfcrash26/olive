@@ -56,6 +56,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `vtxprof` | bench | M2 data: direct-array ranges, constant blocks and program records on the submitter (VBREUSE / VBKIND / VBDYN / VSCONST / VPROG lines; instrumentation) |
 | `texceil8` | video | M1 ceiling, TIMING ONLY (frames wrong): an I8 texture that misses the cache reuses its first decoded copy (no I8 re-decode; not a default) |
 | `vbceil` | video | M2 ceiling, TIMING ONLY (frames wrong): every direct vertex range is cached and a cached copy always reused (not a default) |
+| `nosyncnoflush` | video | A/B: flush every render target from the CPU cache before its write-back, also when the RAM watch saw no CPU write (default: skip those) |
 | `nopresentonce` | video | A/B: the GamePad present flushes the frame from the CPU cache again (default: it reuses the TV present's flush) |
 | `trapprof` | bench | B3 data: per signal trap the submitter backlog and the parser wait (histogram), the submitter work by record type meanwhile (TRAPPROF line; instrumentation) |
 | `x87flow` | bench | H-A data: x87 run start / commit sites and the edges between them (X87EDGE / X87TRACE / X87SPILL lines; instrumentation) |

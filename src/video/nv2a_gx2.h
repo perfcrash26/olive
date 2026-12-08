@@ -103,7 +103,9 @@ public:
     bool present(const uint8_t *image, unsigned w, unsigned h, unsigned pitch, GX2ColorBuffer *dst, void *dst_ctx, bool again = false);
     uint64_t presents = 0, present_copies = 0;  // present_copies: frames copied first (pitch / alignment)
     uint64_t present_ticks = 0, present_reuses = 0;  // time in present (both screens); second screens that reused the flush
-    bool present_once = true;  // marker nopresentonce: flush the frame for each screen again (A/B)
+    bool present_once = true;
+    bool sync_noflush = true;  // marker nosyncnoflush: flush every target before its write-back even when unwritten
+    uint64_t sync_flush_skips = 0;  // marker nopresentonce: flush the frame for each screen again (A/B)
     // W13: compiled shader pairs kept across runs (gx2_shader_cache.cpp); counters for the SHADER line
     bool shader_cache = true;  // marker noshadercache: off
     void shader_cache_load(const std::string &path);  // before any draw
