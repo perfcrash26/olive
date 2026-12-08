@@ -1,6 +1,8 @@
 // Compiler: x87 runs (FPR-resident sequences, cold exits); block runs span integer code (comp_x87_block.cpp)
 #include "jit/jit_internal.h"
 
+#include <cmath>
+
 namespace x86 {
 namespace jit {
 
@@ -10,7 +12,28 @@ namespace jit {
 // fchs, fabs. k: 0 add, 1 mul, 4 dst - src, 5 src - dst.
 enum { XR_NONE, XR_LD32, XR_LD64, XR_ST32, XR_ST64, XR_AR32, XR_AR64, XR_ARREG, XR_FLDREG, XR_FXCH, XR_FSTREG, XR_CHS, XR_ABS,
        // the coverage batch (block runs, x87_cover): compares, FNSTSW AX, integer loads / stores
-       XR_COMM32, XR_COMM64, XR_COMREG, XR_FNSTSW, XR_FILD16, XR_FILD32, XR_FILD64, XR_FIST16, XR_FIST32, XR_FIST64 };
+       XR_COMM32, XR_COMM64, XR_COMREG, XR_FNSTSW, XR_FILD16, XR_FILD32, XR_FILD64, XR_FIST16, XR_FIST32, XR_FIST64,
+       // B4 (x87_div): fdiv / fdivr m32 / m64 / st(i) (and fdiv(r)p), fsqrt
+       XR_DIV32, XR_DIV64, XR_DIVREG, XR_SQRT };
+// the division / square root forms (k: 6 dst / src, 7 src / dst, as x87_fast's arith)
+static int x87_div_kind(const Insn &in, unsigned &k, bool &pop)
+{
+    static const uint8_t swap_k[8] = {0, 1, 2, 3, 5, 4, 7, 6};
+    const unsigned op = in.op & 7, reg = in.reg;
+    pop = false;
+    k = 0;
+    if (in.op < 0xD8 || in.op > 0xDF || in.adsize != 4 || in.lock) return XR_NONE;
+    if (in.mod != 3) {
+        if (in.seg != SEG_NONE) return XR_NONE;
+        if ((op == 0 || op == 4) && (reg == 6 || reg == 7)) { k = reg; return op == 0 ? XR_DIV32 : XR_DIV64; }
+        return XR_NONE;
+    }
+    if ((op == 0 || op == 4 || op == 6) && (reg == 6 || reg == 7)) { k = op == 0 ? reg : swap_k[reg]; pop = op == 6; return XR_DIVREG; }
+    if (op == 1 && reg == 7 && in.rm == 2) return XR_SQRT;
+    return XR_NONE;
+}
+// 0.5 for the square root's Newton steps (x87_fast.cpp sqrt_exact)
+alignas(8) static const double g_div_k[1] = {0.5};
 // the coverage forms (k: pops of a compare; pop: FISTP). fcom / fcomp m32 / m64 / st(i), fcompp, fucom(p) st(i), fucompp,
 // fnstsw ax, fild m16 / m32 / m64, fist(p) m16 / m32, fistp m64
 static int x87_cover_kind(const Insn &in, unsigned &k, bool &pop)
@@ -75,11 +98,12 @@ int Compiler::x87_run_step(const Item &it, X87Model &m, X87RunCold *rc, size_t i
     bool pop;
     int kind = x87_run_kind(in, k, pop);
     if (kind == XR_NONE && m.block() && j.x87_cover) kind = x87_cover_kind(in, k, pop);
-    if (kind == XR_NONE) return 0;
+    if (kind == XR_NONE && j.x87_div) kind = x87_div_kind(in, k, pop);
+    if (kind == XR_NONE || (kind == XR_SQRT && !g_x87_fast_sqrt)) return 0;  // nofastsqrt: the softfloat helper
     // RC / PC independent forms (exact loads, double stores of run values, moves, sign, compares, fnstsw): a run of only
     // these enters with any rounding control and precision (MSVC floor / ceil switch RC around them)
     if (kind == XR_ST32 || kind == XR_AR32 || kind == XR_AR64 || kind == XR_ARREG || kind == XR_FILD64 || kind == XR_FIST16 ||
-        kind == XR_FIST32 || kind == XR_FIST64)
+        kind == XR_FIST32 || kind == XR_FIST64 || kind == XR_DIV32 || kind == XR_DIV64 || kind == XR_DIVREG || kind == XR_SQRT)
         m.rc_dep = true;
     const size_t bi = rc ? rc->bails.size() : 0;
     if (rc) rc->bails.push_back({m, idx, {}});
@@ -611,6 +635,139 @@ int Compiler::x87_run_step(const Item &it, X87Model &m, X87RunCold *rc, size_t i
         m.c1_pair = true, m.has_mem = true, m.mem_ss = in.ss_default;
         break;
     }
+    case XR_DIV32: case XR_DIV64: case XR_DIVREG: {  // B4: n = a / b (k 6) or b / a (k 7), x87_fast's arith rules
+        int a, b = 0;
+        unsigned dst = 0;
+        Iv ib;
+        if (kind == XR_DIVREG) {
+            const unsigned i = in.rm, src = (in.op & 7) == 0 ? i : 0;
+            dst = (in.op & 7) == 0 ? 0 : i;
+            a = read(dst);
+            if (a < 0 || (b = read(src)) < 0) return 0;
+            ib = iv(b);
+        } else {
+            a = read(0);
+            if (a < 0) return 0;
+            ib = kind == XR_DIV32 ? IV_M32 : IV_ANY;
+        }
+        const int n = m.alloc();
+        if (n < 0) return 0;
+        Iv ia = iv(a);
+        u32 ra = (u32)a, rb = kind == XR_DIVREG ? (u32)b : 0;
+        if (k == 7) std::swap(ra, rb), std::swap(ia, ib);  // ra / rb from here
+        // the result: the guard band, or an exact zero from a zero dividend (2^lo <= |n| <= 2^hi, a multiple of 2^(lo - 52))
+        Iv r = {std::max(ia.lo - ib.hi, IV_BAND.lo), std::min(ia.hi - ib.lo, IV_BAND.hi), 0};
+        if (r.lo > r.hi) r.lo = IV_BAND.lo;
+        r.q = r.lo - 52;
+        if (rc) {
+            if (kind != XR_DIVREG) load_mem(kind == XR_DIV32 ? 4 : 8, 0);
+            // the residual a - n * b is exact for a quotient in the band and |a| >= 2^-900 (x87_fast op2's bound);
+            // the error a / b - n has its sign times b's
+            ppc_fdivx((u32)n, ra, rb, 0);
+            ppc_fnmsubx(10, (u32)n, ra, rb, 0);  // ra - n * rb
+            ppc_fnegx(9, 10, 0);
+            ppc_fselx(10, rb, 9, 10, 0);  // rb >= 0 ? r : -r (rb is not zero past the guards)
+            ppc_fabsx(9, (u32)n, 0);
+            ppc_fcmpu(1, 9, 14);
+            small(bc_fwd(BO_TRUE, 4 * 1 + CR_LT), 5, (u32)n, ra, rb);  // zero: only from a zero dividend
+            ppc_fcmpu(1, 9, 15);
+            bail_br(bc_fwd(BO_FALSE, 4 * 1 + CR_LT));  // too large, infinite (zero divisor) or NaN (0 / 0)
+            if (!(lean && ia.lo >= IV_BAND.lo)) {
+                ppc_fabsx(9, ra, 0);
+                ppc_fcmpu(1, 9, 14);
+                bail_br(bc_fwd(BO_TRUE, 4 * 1 + CR_LT));
+            }
+            small_back();
+            ppc_fmrx(m.fval(), (u32)n, 0);
+            ppc_fmrx(m.ferr(), 10, 0);
+            ppc_fabsx(9, 10, 0);
+            ppc_faddx(m.fsum(), m.fsum(), 9, 0);
+            j.stats.x87_div_ops++;
+        }
+        set_iv(n, r);
+        write(dst, n);
+        if (pop) do_pop();
+        m.c1_pair = true;
+        if (kind != XR_DIVREG) m.has_mem = true, m.mem_ss = in.ss_default;
+        break;
+    }
+    case XR_SQRT: {  // B4: x87_fast's sqrt_exact inline (frsqrte, 5 Newton steps, the best of s and its neighbours)
+        const int a = read(0), n = a < 0 ? -1 : m.alloc();
+        if (n < 0) return 0;
+        const Iv ia = iv(a);
+        const int lo = std::max((int)ia.lo, IV_BAND.lo), hi = std::min((int)ia.hi, IV_BAND.hi);
+        Iv r = {(int)std::floor(lo / 2.0), (int)std::ceil(hi / 2.0), 0};
+        if (r.lo > r.hi) r.lo = r.hi;
+        r.q = r.lo - 52;
+        if (rc) {
+            // temporaries: block runs keep their stack in f19-f26, plain runs in f1-f8; no call within one instruction
+            const u32 t0 = m.block() ? 1 : 19, t1 = t0 + 1, t2 = t0 + 2, t3 = t0 + 3, t4 = t0 + 4, A = (u32)a, N = (u32)n;
+            ppc_fcmpu(1, A, 16);
+            small(bc_fwd(BO_TRUE, 4 * 1 + CR_EQ), 6, N, A, 0);  // +-0: the result is the operand, exact
+            bail_br(bc_fwd(BO_TRUE, 4 * 1 + CR_LT));  // negative: invalid (the exact path)
+            if (!(lean && ia.lo >= IV_BAND.lo && ia.hi < IV_BAND.hi)) {  // sqrt_exact's range (narrower): [2^-900, 2^900)
+                ppc_fcmpu(1, A, 14);
+                bail_br(bc_fwd(BO_TRUE, 4 * 1 + CR_LT));
+                ppc_fcmpu(1, A, 15);
+                bail_br(bc_fwd(BO_FALSE, 4 * 1 + CR_LT));
+            }
+            li32(R11, (uint32_t)(uintptr_t)g_div_k);
+            ppc_lfd(t0, R11, 0);          // 0.5
+            ppc_frsqrtex(t1, A, 0);       // y
+            ppc_fmulx(t2, t0, A, 0);      // ha = 0.5 * a
+            for (int i = 0; i < 5; i++) {
+                ppc_fmulx(t3, t1, t1, 0);          // t = y * y
+                ppc_fnmsubx(t4, t2, t0, t3, 0);    // e = 0.5 - ha * t
+                ppc_fmaddx(t1, t1, t1, t4, 0);     // y = y * e + y
+            }
+            ppc_fmulx(N, A, t1, 0);          // s = a * y
+            ppc_fnmsubx(t3, N, A, N, 0);     // a - s * s
+            ppc_fmulx(t2, t0, t1, 0);        // 0.5 * y
+            ppc_fmaddx(N, t3, N, t2, 0);     // s = (a - s * s) * (0.5 * y) + s
+            // the neighbours of s (positive normal: the bit pattern +- 1)
+            ppc_stfd(N, RCTX, CTX_X87 + 88);
+            ppc_lwz(R8, RCTX, CTX_X87 + 88);
+            ppc_lwz(R9, RCTX, CTX_X87 + 92);
+            ppc_addic(R10, R9, 1, 0);
+            ppc_addzex(R7, R8, 0, 0);
+            ppc_stw(R7, RCTX, CTX_X87 + 88);
+            ppc_stw(R10, RCTX, CTX_X87 + 92);
+            ppc_lfd(t0, RCTX, CTX_X87 + 88);  // hi
+            ppc_addic(R10, R9, (u32)-1, 0);
+            ppc_addmex(R7, R8, 0, 0);
+            ppc_stw(R7, RCTX, CTX_X87 + 88);
+            ppc_stw(R10, RCTX, CTX_X87 + 92);
+            ppc_lfd(t1, RCTX, CTX_X87 + 88);  // lo
+            ppc_fnmsubx(t4, N, A, N, 0);    // rs = a - s * s (exact)
+            ppc_fnmsubx(t2, t0, A, t0, 0);  // rh
+            ppc_fnmsubx(0, t1, A, t1, 0);   // rl
+            ppc_fabsx(9, t4, 0);
+            ppc_fabsx(10, t2, 0);
+            ppc_fcmpu(1, 10, 9);
+            uint32_t *skip1 = bc_fwd(BO_FALSE, 4 * 1 + CR_LT);
+            ppc_fmrx(N, t0, 0);
+            ppc_fmrx(t4, t2, 0);
+            ppc_fmrx(9, 10, 0);
+            bind(skip1);
+            ppc_fabsx(10, 0, 0);
+            ppc_fcmpu(1, 10, 9);
+            uint32_t *skip2 = bc_fwd(BO_FALSE, 4 * 1 + CR_LT);
+            ppc_fmrx(N, t1, 0);
+            ppc_fmrx(t4, 0, 0);
+            bind(skip2);
+            ppc_fmrx(10, t4, 0);  // the residual: the error's sign (C1: negative = rounded up), zero = exact
+            small_back();
+            ppc_fmrx(m.fval(), N, 0);
+            ppc_fmrx(m.ferr(), 10, 0);
+            ppc_fabsx(9, 10, 0);
+            ppc_faddx(m.fsum(), m.fsum(), 9, 0);
+            j.stats.x87_sqrt_ops++;
+        }
+        set_iv(n, r);
+        write(0, n);
+        m.c1_pair = true;
+        break;
+    }
     default: return 0;
     }
     if (!lean_c1) m.c1v = 0;
@@ -794,10 +951,11 @@ void Compiler::x87_lean_plan(size_t k0, size_t n)
             bool pop;
             int kind = x87_run_kind(in, k, pop);
             if (kind == XR_NONE && j.x87_cover) kind = x87_cover_kind(in, k, pop);
+            if (kind == XR_NONE && j.x87_div) kind = x87_div_kind(in, k, pop);
             if (kind == XR_FNSTSW) { wcount[0]++; continue; }
             unsigned len = 0;
-            if (kind == XR_LD32 || kind == XR_AR32 || kind == XR_COMM32 || kind == XR_FILD32) len = 4;
-            else if (kind == XR_LD64 || kind == XR_AR64 || kind == XR_COMM64 || kind == XR_FILD64) len = 8;
+            if (kind == XR_LD32 || kind == XR_AR32 || kind == XR_COMM32 || kind == XR_FILD32 || kind == XR_DIV32) len = 4;
+            else if (kind == XR_LD64 || kind == XR_AR64 || kind == XR_COMM64 || kind == XR_FILD64 || kind == XR_DIV64) len = 8;
             else if (kind == XR_FILD16) len = 2;
             if (!len || in.mod == 3 || in.base < 0 || in.index >= 0 || in.seg != SEG_NONE) continue;
             const unsigned key = (unsigned)in.base * 4096 + wcount[in.base];
@@ -1194,7 +1352,7 @@ size_t Compiler::x87_run(size_t k0)
                 if (shortened && n == limit) run_why = X87W_MODEL;
                 else if (items[s].followed) run_why = X87W_FOLLOWED;
                 else if (e.op < 0xD8 || e.op > 0xDF) run_why = X87W_NONX87;
-                else if (x87_run_kind(e, kk, pp) == XR_NONE) run_why = X87W_FORM;
+                else if (x87_run_kind(e, kk, pp) == XR_NONE && !(j.x87_div && x87_div_kind(e, kk, pp) != XR_NONE)) run_why = X87W_FORM;
                 else run_why = X87W_MODEL;
             }
         }
@@ -1270,6 +1428,16 @@ void Compiler::emit_x87_runs_cold()
             case 2:  // store m32 of a zero
                 ppc_fcmpu(1, s.v, 16);
                 to_bail = bc_fwd(BO_FALSE, 4 * 1 + CR_EQ);
+                break;
+            case 5:  // div: a zero quotient from a zero dividend
+                ppc_fcmpu(1, s.v, 16);
+                to_bail = bc_fwd(BO_FALSE, 4 * 1 + CR_EQ);
+                ppc_fcmpu(1, s.a, 16);
+                rc.bails[s.bail].br.push_back(bc_fwd(BO_FALSE, 4 * 1 + CR_EQ));
+                break;
+            case 6:  // sqrt of +-0: the operand, exact
+                ppc_fmrx(s.v, s.a, 0);
+                ppc_fmrx(10, 16, 0);
                 break;
             case 3:  // m32 bits (R9 = |bits|): zero
                 ppc_cmpi(1, R9, 0, 0);

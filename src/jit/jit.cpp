@@ -21,6 +21,7 @@ bool Jit::init(Memory &mem, uint8_t *ram, uint32_t ram_guest, uint32_t ram_size,
     if (getenv("OLIVE_JIT_X87RUNC")) x87_inline_run = false;  // run entry / commit through the C helpers (A/B, tests)
     if (const char *s = getenv("OLIVE_JIT_X87BLOCK")) x87_block = atoi(s) != 0;
     if (const char *s = getenv("OLIVE_JIT_X87COVER")) x87_cover = atoi(s) != 0;  // compares / FNSTSW / FILD / FIST in block runs
+    if (const char *s = getenv("OLIVE_JIT_X87DIV")) x87_div = atoi(s) != 0;  // B4: fdiv / fsqrt in x87 runs
     if (const char *s = getenv("OLIVE_JIT_X87LEAN")) x87_lean = atoi(s) != 0;
     if (const char *s = getenv("OLIVE_JIT_X87LEANFM")) x87_lean_fm = atoi(s) != 0;
     if (const char *s = getenv("OLIVE_JIT_STOREFLAG")) store_flags = atoi(s) != 0;

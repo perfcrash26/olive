@@ -94,6 +94,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `nox87leanfm` | jit | lean block runs without fastmem accesses (the shared range checks instead; console A/B) |
 | `nox87lean` | jit | block runs with every per-op guard, PE / C1 sum and address check (the lean x87 A/B) |
 | `nox87cover` | jit | block runs without compares, FNSTSW AX, FILD / FIST(P) (the x87 coverage batch A/B) |
+| `nox87div` | jit | B4 A/B: x87 runs without fdiv / fdivr / fsqrt (they end the run and go through the C helper) |
 | `nox87block` | jit | x87 runs stop at integer instructions (J stage 1 A/B: the plain runs) |
 | `nocmpfollow` | jit | H1 A/B: blocks end at the x87 compare idiom's jcc (no probed superblock through it) and block x87 runs stop at followed jumps |
 | `nocoldinline` | jit | slow paths go straight to the C helper (no inline mirror / HLE window) |
@@ -200,6 +201,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `OLIVE_JIT_X87LEANFM` | jit | 0: lean block runs without fastmem accesses (as the marker nox87leanfm) |
 | `OLIVE_JIT_X87LEAN` | jit | 0: block runs without the lean x87 code (as the marker nox87lean) |
 | `OLIVE_JIT_X87COVER` | jit | 0: block runs without compares / FNSTSW / FILD / FIST (as the marker nox87cover) |
+| `OLIVE_JIT_X87DIV` | jit | 0: x87 runs without fdiv / fdivr / fsqrt (as the marker nox87div) |
 | `OLIVE_JIT_X87BLOCK` | jit | 0: x87 runs stop at integer instructions (as the marker nox87block) |
 | `OLIVE_JIT_CMPFOLLOW` | jit | H1: 0 off (as the marker nocmpfollow), 1 probe each compare-idiom jcc (default), 2 always follow its taken side, 3 always its fall-through (tests) |
 | `OLIVE_JIT_FOLLOWALL` | jit | 1 (tests, with OLIVE_JIT_CMPFOLLOW 2 / 3): follow every jcc, not only the compare idiom's |

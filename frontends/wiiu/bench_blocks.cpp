@@ -167,6 +167,7 @@ const Variant g_variants[] = {
     {"nox87block", [](x86::jit::Jit &j, bool on) { j.x87_block = !on; }},
     {"nox87runs", [](x86::jit::Jit &j, bool on) { j.x87_runs = !on; }},
     {"nox87lean", [](x86::jit::Jit &j, bool on) { j.x87_lean = !on; }},
+    {"nox87div", [](x86::jit::Jit &j, bool on) { j.x87_div = !on; }},
     {"x87noerr", [](x86::jit::Jit &j, bool on) { j.x87_noerr = on; }},      // measurement only (not exact)
     {"x87fdpdrop", [](x86::jit::Jit &j, bool on) { j.x87_fdp_drop = on; }},  // measurement only (not exact)
 };

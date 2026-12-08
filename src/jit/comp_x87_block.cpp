@@ -199,6 +199,16 @@ void Compiler::emit_x87_block_cold(X87RunCold &rc)
             ppc_fcmpu(1, s.v, 16);
             to_bail = bc_fwd(BO_FALSE, 4 * 1 + CR_EQ);
             break;
+        case 5:  // div: a zero quotient from a zero dividend
+            ppc_fcmpu(1, s.v, 16);
+            to_bail = bc_fwd(BO_FALSE, 4 * 1 + CR_EQ);
+            ppc_fcmpu(1, s.a, 16);
+            rc.bails[s.bail].br.push_back(bc_fwd(BO_FALSE, 4 * 1 + CR_EQ));
+            break;
+        case 6:  // sqrt of +-0: the operand, exact
+            ppc_fmrx(s.v, s.a, 0);
+            ppc_fmrx(10, 16, 0);
+            break;
         case 1:  // mul: zero, from a zero operand
             ppc_fcmpu(1, s.v, 16);
             to_bail = bc_fwd(BO_FALSE, 4 * 1 + CR_EQ);
