@@ -59,6 +59,8 @@ Frame dropping and other "low-quality tricks" (the `pipeline` marker) never coun
 | 2026-12-08 | kit mvc2rtb1: clean linear render target bound directly (rtclean) | fights on 15.23 / 15.24 / 15.21 / 15.20 vs off 15.40 / 15.41 / 15.35 / 15.38 s (-1.0..1.1 %, ~59.0 fps), hashes identical | — |
 | 2026-12-08 | kit halosqr1: fdiv / fsqrt as x87 run forms (x87div) | — | glitch state on 50.63 / 50.58 vs off 53.44 / 53.37 s (-5.3 %); ship 40.17 s (-2.0 %); hashes identical |
 | 2026-12-08 | kit mvc2smp1: sampler in fights | D3D 256 vs game 317 permille of samples; hottest block 0x2896c0 (4.7 %) = D3D's wait for push-buffer space (guest spin behind the parser) | — |
+| 2026-12-08 | kit mvc2trp1: trapprof (B3) | marker costs nothing (15.23 / 15.21 vs 15.21 / 15.21 s); per 5 s 384-456 traps all with submitter backlog (avg 30-34 records), waits ~0.85-1.1 s mostly 2-4 ms; submitter meanwhile: present / vblank records 200-340 ms, program records 150-185 ms, GPU waits 72-114 ms | — |
+| 2026-12-08 | kit mvc2prs1: PRS1 (GamePad present reuses the TV flush) + SNF1 (no flush before an unwritten target's write-back) | f4 both 15.131 / 15.125 vs none 15.213 / 15.204 s (-0.5 %, 59.4 fps), each alone 15.197 / 15.191; f3 15.207 / 15.220 vs 15.214 / 15.226 (~0); hashes identical | — |
 
 Why fastmem was small: per 1000 guest instructions MvC2 makes 305 checked and 127 hoisted accesses. Fastmem saves
 about 2 PPC instructions per checked access, about 0.6 per guest instruction (~28 cycles each), so about 2 %. Lesson:
