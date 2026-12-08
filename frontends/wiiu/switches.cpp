@@ -81,6 +81,7 @@ void apply_jit_switches(olive::Machine &m)
         if (marker("nox87block")) m.jit->x87_block = false;
         if (marker("nocmpfollow")) m.jit->cmp_follow = false;  // H1 A/B: no superblocks through the x87 compare idiom
         if (marker("nox87cover")) m.jit->x87_cover = false;
+        if (marker("nox87div")) m.jit->x87_div = false;  // B4 A/B: fdiv / fsqrt through the C helper (they end x87 runs)
         if (marker("nox87lean")) m.jit->x87_lean = false;  // lean x87 A/B
         if (marker("nox87leanfm")) m.jit->x87_lean_fm = false;
         if (marker("nostoreflag")) m.jit->store_flags = false;  // G6 A/B

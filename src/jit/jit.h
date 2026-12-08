@@ -47,7 +47,7 @@ struct Stats {
     uint64_t str_calls[2][8] = {}, str_bytes[2][8] = {}, str_aligned32[2] = {}, str_elem[2][3] = {};
     uint64_t blocks = 0, insns = 0, fallback_insns = 0, links = 0, invalidations = 0, flushes = 0,
              interp_steps = 0, dispatches = 0, overruns = 0, x87_runs = 0, x87_run_insns = 0,
-             x87_lean_ops = 0, x87_lean_st = 0, x87_hoist_groups = 0,
+             x87_lean_ops = 0, x87_lean_st = 0, x87_hoist_groups = 0, x87_div_ops = 0, x87_sqrt_ops = 0,
              rec_kept = 0, inval_moved = 0;  // G6: flag records kept across plain stores, store exits moved to the slow path  // lean x87: unguarded arith, m32 stores, load groups
     // H1: side jccs compiled, probing blocks compiled, probe decisions (follow taken / follow the fall-through / neither)
     uint64_t cmp_side = 0, cmp_probe = 0, cmp_decided[3] = {};
@@ -181,6 +181,8 @@ public:
                                    // OLIVE_JIT_X87LEANFM=0: the shared range checks instead)
     bool x87_cover = true;         // block runs also hold compares + FNSTSW AX and FILD / FIST(P) (marker nox87cover, env
                                    // OLIVE_JIT_X87COVER=0)
+    bool x87_div = true;           // B4: x87 runs (block runs too) hold fdiv / fdivr (m32, m64, st(i), the p forms) and fsqrt, exact
+                                   // (marker nox87div, env OLIVE_JIT_X87DIV=0)
     bool x87_block = true;         // x87 runs span integer instructions, the stack in callee-saved FPRs (comp_x87_block.cpp;
                                    // marker nox87block, env OLIVE_JIT_X87BLOCK=0: off = the plain runs)
     // H1: superblocks continue through the jcc of the x87 compare idiom (fnstsw ax; test ah, imm8 or sahf; jcc) in the

@@ -605,7 +605,8 @@ struct Compiler {
     };
     struct X87Small {  // |result| below the range limit: allowed only for an exact zero
         uint32_t *br, *back;
-        int kind;      // 0 add (v == 0), 1 mul (v == 0 and a or b zero), 2 store m32 (source == 0), 3 int bits R9 == 0, 4 m64 bits
+        int kind;      // 0 add (v == 0), 1 mul (v == 0 and a or b zero), 2 store m32 (source == 0), 3 int bits R9 == 0, 4 m64 bits,
+                       // 5 div (v == 0 and a == 0), 6 sqrt of +-0 (v = a, error 0)
         u32 v, a, b;
         size_t bail;   // index into bails
     };

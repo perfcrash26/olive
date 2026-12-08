@@ -225,6 +225,42 @@ int main(int argc, char **argv)
             idioms.push_back(e);
         }
     }
+    // B4 (with X87): 1 pick in 8 is a division / square root form (x87 runs hold them, Jit::x87_div): fdiv / fdivr m32 / m64
+    // through a few bases, st(i) forms and the p forms, fsqrt; and short sequences with exact quotients / roots (x / x,
+    // x / 2x, sqrt(x * x)), zeros (x - x: 0 / y, y / 0, sqrt(+-0)) and negative operands (sqrt(-x)); the edge values come
+    // from OLIVE_FUZZ_EDGE (data and registers near the guard band, denormals, huge / tiny)
+    std::vector<std::vector<uint8_t>> divs;
+    if (x87_mode) {
+        static const uint8_t bases[] = {0, 1, 2, 3, 6, 7};
+        for (uint8_t op : {0xD8, 0xDC})
+            for (unsigned reg : {6u, 7u})
+                for (uint8_t b : bases)
+                    for (int d = 0; d < 64; d += 12) divs.push_back({op, (uint8_t)(0x40 | reg << 3 | b), (uint8_t)d});
+        for (uint8_t op : {0xD8, 0xDC, 0xDE})
+            for (unsigned rm = 0; rm < 8; rm++) divs.push_back({op, (uint8_t)(0xF0 | rm)}), divs.push_back({op, (uint8_t)(0xF8 | rm)});
+        for (int n = 0; n < 24; n++) divs.push_back({0xD9, 0xFA});  // fsqrt
+        const std::vector<std::vector<uint8_t>> seqs = {
+            {0xD9, 0xC0, 0xD8, 0xC8, 0xD9, 0xFA},              // fld st0; fmul st0, st0; fsqrt: an exact root (mostly)
+            {0xD9, 0xC0, 0xDE, 0xF9},                          // fld st0; fdivp: x / x
+            {0xD9, 0xC0, 0xD8, 0xC0, 0xDE, 0xF9},              // fld st0; fadd st0, st0; fdivp: x / 2x
+            {0xD9, 0xC0, 0xD8, 0xC0, 0xDE, 0xF1},              // ... fdivrp: 2x / x
+            {0xD9, 0xC0, 0xD8, 0xE0, 0xD9, 0xFA},              // fld st0; fsub st0, st0; fsqrt: sqrt(+0)
+            {0xD9, 0xC0, 0xD8, 0xE0, 0xD9, 0xE0, 0xD9, 0xFA},  // ... fchs; fsqrt: sqrt(-0)
+            {0xD9, 0xC0, 0xD8, 0xE0, 0xDE, 0xF1},              // fld st0; fsub st0, st0; fdivrp: 0 / x
+            {0xD9, 0xC0, 0xD8, 0xE0, 0xDE, 0xF9},              // ... fdivp: x / 0 (zero divide)
+            {0xD9, 0xC0, 0xD8, 0xE0, 0xD8, 0xF0},              // fld st0; fsub st0, st0; fdiv st0, st0: 0 / 0
+            {0xD9, 0xE1, 0xD9, 0xE0, 0xD9, 0xFA},              // fabs; fchs; fsqrt: a negative operand
+            {0xD9, 0xE1, 0xD9, 0xFA, 0xD8, 0xC8},              // fabs; fsqrt; fmul st0, st0
+            {0xD9, 0xE1, 0xD9, 0xFA, 0xD8, 0xF9},              // fabs; fsqrt; fdivr st0, st1 (the normalize: 1 / len)
+        };
+        for (auto &e : seqs) for (int n = 0; n < 6; n++) divs.push_back(e);
+        for (uint8_t b : bases) {  // fld m32; fdiv / fdivr the same m32 (an exact 1, or 0 / 0); fld m32; fsqrt
+            divs.push_back({0xD9, (uint8_t)(0x40 | b), 8, 0xD8, (uint8_t)(0x70 | b), 8});
+            divs.push_back({0xD9, (uint8_t)(0x40 | b), 4, 0xD8, (uint8_t)(0x78 | b), 4});
+            divs.push_back({0xD9, (uint8_t)(0x40 | b), 12, 0xD9, 0xFA});
+            divs.push_back({0xDD, (uint8_t)(0x40 | b), 16, 0xD9, 0xFA, 0xDC, (uint8_t)(0x78 | b), 24});  // fld m64; fsqrt; fdivr m64
+        }
+    }
     std::vector<std::vector<uint8_t>> ints, covers;
     if (x87_mode) {
         std::vector<std::vector<uint8_t>> x;
@@ -404,7 +440,8 @@ int main(int argc, char **argv)
         std::vector<const std::vector<uint8_t> *> seq;
         for (unsigned i = 0; i < k; i++) {
             const unsigned r = rnd() & 7;
-            if (str_mode && r < 3) seq.push_back(&strs[rnd() % strs.size()]);
+            if (!divs.empty() && (rnd() & 7) == 0) seq.push_back(&divs[rnd() % divs.size()]);
+            else             if (str_mode && r < 3) seq.push_back(&strs[rnd() % strs.size()]);
             else if (mix && r < 3 && !ints.empty()) seq.push_back(&ints[rnd() % ints.size()]);
             else if (cover && (r == 3 || r == 4) && !covers.empty()) seq.push_back(&covers[rnd() % covers.size()]);
             else if (!idioms.empty() && (r == 5 || r == 6)) seq.push_back(&idioms[rnd() % idioms.size()]);
@@ -638,5 +675,7 @@ int main(int argc, char **argv)
            (unsigned long long)jit.stats.cmp_decided[1], (unsigned long long)jit.stats.cmp_decided[2], idioms.size());
     printf("FUZZ x87 lean: %llu unguarded arith, %llu unguarded m32 stores, %llu hoisted load groups\n",
            (unsigned long long)jit.stats.x87_lean_ops, (unsigned long long)jit.stats.x87_lean_st, (unsigned long long)jit.stats.x87_hoist_groups);
+    printf("FUZZ x87 div: %llu fdiv / fdivr and %llu fsqrt compiled in runs (%zu forms)\n", (unsigned long long)jit.stats.x87_div_ops,
+           (unsigned long long)jit.stats.x87_sqrt_ops, divs.size());
     return fails ? 1 : 0;
 }
