@@ -230,6 +230,11 @@ bool Nv2a::split_busy() const
     return split_ && split_->done.load(std::memory_order_acquire) != split_->pushed.load(std::memory_order_acquire);
 }
 
+uint32_t Nv2a::split_backlog() const
+{
+    return split_ ? split_->pushed.load(std::memory_order_acquire) - split_->done.load(std::memory_order_acquire) : 0;
+}
+
 void Nv2a::split_wait_idle() { if (split_) split_wait_done(split_->pushed.load()); }
 
 // until `want` records have run (or no submitter runs)
@@ -325,8 +330,9 @@ void Nv2a::split_submit_loop(volatile bool &stop)
             S.ram_watch = ram_watch, S.fast_decode = fast_decode, S.dxt_fast = dxt_fast;  // configuration set after split_enable (the JIT watch)
             S.gceil_nodraw = gceil_nodraw;  // G ceiling marker (set after split_enable)
             const bool dr = prof_clock && draining_.load(std::memory_order_relaxed);
+            const bool tw = prof_clock && trapprof && trap_waiting_.load(std::memory_order_relaxed);
             uint64_t e0 = 0, w0 = 0;
-            if (dr) e0 = prof_clock(), w0 = S.hw ? S.hw->gpu_wait_ticks() : 0;
+            if (dr || tw) e0 = prof_clock(), w0 = S.hw ? S.hw->gpu_wait_ticks() : 0;
             if (!stop) S.split_exec(r);
             else S.split_exec_stopping(r);  // a foreground release: no GX2 work but the park (audit H1)
             if ((r[0] & 0xFF) == R_VBLANK && on_gpu_vblank && !stop) {  // present on this thread (GX2's); none once stopping
@@ -337,6 +343,11 @@ void Nv2a::split_submit_loop(volatile bool &stop)
                 const unsigned ty = r[0] & 15;
                 sub_dr_ticks[ty] += prof_clock() - e0, sub_dr_n[ty]++;
                 if (S.hw) sub_dr_gpuwait_ticks += S.hw->gpu_wait_ticks() - w0;
+            }
+            if (tw) {  // the parser waits at a signal trap meanwhile (marker trapprof)
+                const unsigned ty = r[0] & 15;
+                sub_tw_ticks[ty] += prof_clock() - e0, sub_tw_n[ty]++;
+                if (S.hw) sub_tw_gpuwait_ticks += S.hw->gpu_wait_ticks() - w0;
             }
             wait_probe().executed(s.done.fetch_add(1) + 1);  // seq_cst: split_wait_idle's sleep flag
             split_exec_type = 0xFF;

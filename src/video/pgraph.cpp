@@ -222,10 +222,22 @@ void Nv2a::kelvin_method(unsigned subch, uint32_t method, uint32_t param)
         wait_probe().trap_note(subch, param);  // W phase 0: what the traps are
         if (split_ && !(trap_nowait && (param == 5 || (param & 0x1F) == 1))) {  // the CPU handler may look at what was drawn
             const uint64_t t0 = prof_clock ? prof_clock() : 0;
+            const uint32_t backlog = trapprof ? split_backlog() : 0;
+            if (trapprof) trap_waiting_.store(true, std::memory_order_relaxed);
             split_wait_idle_unlocked();
+            if (trapprof) trap_waiting_.store(false, std::memory_order_relaxed);
             psync_n[PS_TRAP]++;
             if (prof_clock) {
                 const uint64_t d = prof_clock() - t0;
+                if (trapprof) {  // B3: backlog and wait per trap
+                    tp_n++, tp_backlog += backlog;
+                    if (backlog > tp_backlog_max) tp_backlog_max = backlog;
+                    if (backlog) tp_waited++;
+                    const uint64_t q = d * 4 / prof_ticks_per_ms;  // quarter ms
+                    int b = 0;
+                    while (b < 7 && q >= (1ull << b)) b++;
+                    tp_hist[b]++, tp_hist_ticks[b] += d;
+                }
                 psync_ticks[PS_TRAP] += d;
                 if (draining_.load(std::memory_order_relaxed)) trap_dr_n++, trap_dr_ticks += d;
             }

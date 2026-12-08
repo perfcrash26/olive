@@ -277,8 +277,37 @@ static void stats_x87flow()
     }
 }
 
+// marker trapprof (B3): signal traps per 5 s, the submitter backlog at each, the wait histogram (count / ms per bucket:
+// < 0.25, 0.5, 1, 2, 4, 8, 16, >= 16 ms) and the submitter's work by record type while the parser waited
+static void stats_trapprof(olive::Machine &m)
+{
+    olive::Nv2a &g = m.gpu;
+    static uint64_t pn, pw, pb, ph[8], pht[8], pst[16], psn[16], psg;
+    static const char *rn[16] = {"pad", "state", "arrays", "program", "tris", "zeta", "colour", "occ",
+                                 "report", "sem", "kick", "sync", "vblank", "cpuclear", "?", "?"};
+    const uint64_t n = g.tp_n - pn;
+    char b[480];
+    int k = snprintf(b, sizeof b, "[olive] TRAPPROF traps %llu (with backlog %llu), backlog avg %llu.%llu max %llu records | wait n/ms:",
+                     (ull)n, (ull)(g.tp_waited - pw), (ull)(n ? (g.tp_backlog - pb) / n : 0),
+                     (ull)(n ? (g.tp_backlog - pb) * 10 / n % 10 : 0), (ull)g.tp_backlog_max);
+    for (int i = 0; i < 8; i++) {
+        k += snprintf(b + k, sizeof b - k, " %llu/%llu", (ull)(g.tp_hist[i] - ph[i]), (ull)OSTicksToMilliseconds(g.tp_hist_ticks[i] - pht[i]));
+        ph[i] = g.tp_hist[i], pht[i] = g.tp_hist_ticks[i];
+    }
+    k += snprintf(b + k, sizeof b - k, " | sub (ms/n, GPU waits %llu ms):", (ull)OSTicksToMilliseconds(g.sub_tw_gpuwait_ticks - psg));
+    for (int t = 0; t < 16; t++) {
+        const uint64_t d = g.sub_tw_ticks[t] - pst[t], c = g.sub_tw_n[t] - psn[t];
+        if (c && k < 440) k += snprintf(b + k, sizeof b - k, " %s %llu/%llu", rn[t], (ull)OSTicksToMilliseconds(d), (ull)c);
+        pst[t] = g.sub_tw_ticks[t], psn[t] = g.sub_tw_n[t];
+    }
+    WHBLogPrintf("%s", b);
+    pn = g.tp_n, pw = g.tp_waited, pb = g.tp_backlog, psg = g.sub_tw_gpuwait_ticks;
+    g.tp_backlog_max = 0;
+}
+
 void stats_prof(olive::Machine &m)
 {
+    if (m.gpu.trapprof) stats_trapprof(m);
     olive::Gx2Renderer &gx2 = *gx2_renderer();
     if (gx2.texprof) stats_texprof(m, gx2);
     if (gx2.vtxprof) stats_vtxprof(gx2);

@@ -35,6 +35,7 @@ void gpu_setup(olive::Machine &m)
     // the time base itself (OSGetSystemTime's unit): OSGetSystemTime is a slow import call in Cemu, and the method
     // timers call this twice per GPU method
     m.gpu.prof_clock = [] { return (uint64_t)__builtin_ppc_get_timebase(); };
+    m.gpu.prof_ticks_per_ms = OSMillisecondsToTicks(1);
     olive::wait_probe().clock = m.gpu.prof_clock;  // W phase 0 timings
 }
 

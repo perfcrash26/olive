@@ -288,6 +288,14 @@ public:
     enum PSync { PS_BLIT, PS_SWCLEAR, PS_SWTRIS, PS_TRAP, PS_OTHER, PS_N };  // why the parser waited for the submitter
     uint64_t psync_n[PS_N] = {}, psync_ticks[PS_N] = {};
     uint64_t trap_dr_n = 0, trap_dr_ticks = 0;  // trap waits that end while the CPU drains (PSYNC line)
+    // marker trapprof (B3): per signal trap the submitter's backlog (records queued) and the parser's wait (histogram
+    // < 0.25 / 0.5 / 1 / 2 / 4 / 8 / 16 / >= 16 ms), and the submitter's work by record type while a trap waits
+    bool trapprof = false;
+    uint64_t prof_ticks_per_ms = 1000000;  // prof_clock's rate (host ns; the Wii U sets its time base)
+    std::atomic<bool> trap_waiting_{false};
+    uint64_t tp_n = 0, tp_waited = 0, tp_backlog = 0, tp_backlog_max = 0, tp_hist[8] = {}, tp_hist_ticks[8] = {};
+    uint64_t sub_tw_ticks[16] = {}, sub_tw_n[16] = {}, sub_tw_gpuwait_ticks = 0;
+    uint32_t split_backlog() const;  // records queued but not yet run (0 without the split)
     uint64_t split_records = 0, split_state_words = 0, split_waits = 0, split_wait_ticks = 0, split_full_waits = 0;
     uint64_t split_late_refusals = 0, split_too_big = 0, split_sub_busy_ticks = 0;
     uint64_t split_dropped = 0;  // GX2 records dropped while parking
