@@ -18,6 +18,8 @@ out=$(tests/texdecode/run.sh 2>&1 | grep -E "^texdecode:")
 check "texdecode" "$out" ", 0 differ: PASS"
 out=$(tests/apu/run.sh 2>&1 | tail -1)
 check "apu" "$out" "^apu: PASS"
+out=$(tests/stretch/run.sh 2>&1 | tail -1)
+check "stretch" "$out" "^stretch: PASS"
 out=$(tests/ppc/run.sh encodings 2>&1 | tail -1)
 check "ppc encodings" "$out" "encodings, 0 mismatches"
 out=$(tools/gate.sh 2>&1 | grep -E "SUITE")

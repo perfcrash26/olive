@@ -9,6 +9,7 @@ enum { SRC_APU = 0, SRC_AC97 = 1 };
 bool init();                                               // after WHBProcInit
 void shutdown();                                           // after ProcUI said exit (the foreground is released)
 void push(int source, const int16_t *data, size_t frames); // one producer thread per source; a full FIFO drops (counted)
-void set_limits(float min_ratio, float max_ratio);         // the playback ratio's range (default 0.97 .. 1.01)
-int stats(char *out, int size);  // " aud fifo= lead_min= total_max= dry= overtaken= drops= ratio=pct peak=", resets
+void set_limits(float min_ratio, float max_ratio);         // the playback ratio's range (default 0.99 .. 1.01)
+void set_stretch(bool on);  // D2: the time stretcher (off: tempo 1, the ratio down to 0.97, silence when dry)
+int stats(char *out, int size);  // " aud in= fifo= lead_min= total_max= dry= overtaken= drops= ratio=pct peak=", resets
 }  // namespace audio_ax

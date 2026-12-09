@@ -7,6 +7,7 @@
 // within 0.97..1.01 by the total buffered, so a game producing 98.8 % of real time plays slightly low instead of
 // with gaps. A full FIFO drops the newest samples (counted; the pacing rebase keeps the emulator from sprinting).
 #include "audio_ax.h"
+#include "audio_stretch.h"
 
 #include <coreinit/cache.h>
 #include <sndcore2/core.h>
@@ -26,8 +27,15 @@ constexpr uint32_t LEAD = 2880;    // frames the callback keeps written ahead of
 constexpr uint32_t LOW = 480;      // below this lead (10 ms) with nothing queued: silence is written (a gap)
 constexpr uint32_t START = 1440;   // the voices start once this much is written (30 ms)
 constexpr uint32_t FIFO = 16384;   // frames per source FIFO (341 ms), a power of two
-constexpr uint32_t TARGET = LEAD + 2400;  // total buffered (ring lead + FIFO) the steering aims for (110 ms)
-float MIN_RATIO = 0.97f, MAX_RATIO = 1.01f;
+constexpr uint32_t TARGET = LEAD + 3072;  // total buffered (ring lead + stretcher input) the steering aims for
+constexpr uint32_t T_IN = 3072;    // D2: stretcher input the tempo control aims for (64 ms); less: slower tempo
+float MIN_RATIO = 0.99f, MAX_RATIO = 1.01f;  // D2: the stretcher takes the rest (was 0.97 without it)
+bool stretch_on = true;            // marker nostretch: tempo stays 1 (gaps of silence when the game runs slow)
+constexpr float TSMOOTH = 0.01f;   // tempo per callback: ~0.3 s time constant
+audio_stretch::Stretch *stretch;
+float tempo = 1.0f;
+volatile float tempo_sum;
+int16_t mixbuf[512 * 2], outbuf[512 * 2];
 constexpr float GAIN = 0.03f;      // ratio change per unit of relative error
 constexpr float SMOOTH = 0.0015f;  // per callback (3 ms): a ~2 s time constant, so the pitch glides
 
@@ -93,30 +101,53 @@ void frame_callback()
         avail[s] = fifo[s]->level();
         if (avail[s] > most) most = avail[s];
     }
-    // refill to LEAD from the sources (summed; a source with less contributes silence past its end)
-    if (lead < LEAD && most) {
-        const uint32_t n = LEAD - lead < most ? LEAD - lead : most, w0 = write_pos;
+    // D2: the sources, summed, into the stretcher (a source with less contributes silence past its end)
+    for (uint32_t done = 0; done < most;) {
+        uint32_t n = most - done < 512 ? most - done : 512;
+        if ((int)n > stretch->space()) n = (uint32_t)stretch->space();
+        if (!n) break;
         for (uint32_t i = 0; i < n; i++) {
             int l = 0, r = 0;
             for (int s = 0; s < audio_ax::SOURCES; s++) {
-                if (i >= avail[s]) continue;
+                if (done + i >= avail[s]) continue;
                 const int16_t *f = &fifo[s]->buf[((fifo[s]->r.load(std::memory_order_relaxed) + i) & (FIFO - 1)) * 2];
                 l += f[0], r += f[1];
             }
-            l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
-            r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+            mixbuf[i * 2] = (int16_t)(l > 32767 ? 32767 : l < -32768 ? -32768 : l);
+            mixbuf[i * 2 + 1] = (int16_t)(r > 32767 ? 32767 : r < -32768 ? -32768 : r);
+        }
+        stretch->push(mixbuf, (int)n);
+        for (int s = 0; s < audio_ax::SOURCES; s++) {
+            const uint32_t left = done < avail[s] ? avail[s] - done : 0, take = n < left ? n : left;
+            fifo[s]->r.store(fifo[s]->r.load(std::memory_order_relaxed) + take, std::memory_order_release);
+        }
+        done += n;
+    }
+    // the tempo: below T_IN frames of input the stretcher plays slower (same pitch); 1 (the input as it is) above
+    const int level = stretch->level();
+    if (stretch_on) {
+        float want = 1.0f + ((float)level - (float)T_IN) / (float)T_IN;
+        want = want < 0.5f ? 0.5f : want > 1.0f ? 1.0f : want;
+        tempo += (want - tempo) * TSMOOTH;
+        if (tempo > 0.9995f && want == 1.0f) tempo = 1.0f;  // exactly the input when not stretching
+    }
+    // refill the voices' ring to LEAD from the stretcher
+    while (lead < LEAD) {
+        const uint32_t want = LEAD - lead < 512 ? LEAD - lead : 512, w0 = write_pos;
+        const int got = stretch->produce(outbuf, (int)want, tempo);
+        if (got <= 0) break;
+        for (int i = 0; i < got; i++) {
+            const int16_t l = outbuf[i * 2], r = outbuf[i * 2 + 1];
             const uint32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
             if (al > st_peak) st_peak = al;
             if (ar > st_peak) st_peak = ar;
-            ring[0][(w0 + i) & (RING - 1)] = (int16_t)l;
-            ring[1][(w0 + i) & (RING - 1)] = (int16_t)r;
+            ring[0][(w0 + i) & (RING - 1)] = l;
+            ring[1][(w0 + i) & (RING - 1)] = r;
         }
-        for (int s = 0; s < audio_ax::SOURCES; s++)
-            fifo[s]->r.store(fifo[s]->r.load(std::memory_order_relaxed) + (n < avail[s] ? n : avail[s]), std::memory_order_release);
-        flush_ring(w0, n);
-        write_pos = (w0 + n) & (RING - 1);
-        lead += n;
-        for (int s = 0; s < audio_ax::SOURCES; s++) avail[s] -= n < avail[s] ? n : avail[s];
+        flush_ring(w0, (uint32_t)got);
+        write_pos = (w0 + got) & (RING - 1);
+        lead += got;
+        if ((uint32_t)got < want) break;
     }
     // nothing left and the voices about to run out: silence keeps them ahead (a gap, but no stop / restart click)
     if (playing && lead < LOW) {
@@ -132,9 +163,7 @@ void frame_callback()
         return;
     }
     // the ratio: slowly toward 1 + GAIN x the relative error of the total buffered
-    uint32_t queued = 0;  // what is left in the fullest source
-    for (int s = 0; s < audio_ax::SOURCES; s++) if (avail[s] > queued) queued = avail[s];
-    const uint32_t total = lead + queued;
+    const uint32_t total = lead + (uint32_t)stretch->level();
     if (total > st_total_max) st_total_max = total;
     float want = 1.0f + GAIN * ((float)total - (float)TARGET) / (float)TARGET;
     want = want < MIN_RATIO ? MIN_RATIO : want > MAX_RATIO ? MAX_RATIO : want;
@@ -148,12 +177,14 @@ void frame_callback()
         }
     }
     ratio_sum = ratio_sum + ratio;
+    tempo_sum = tempo_sum + tempo;
     ratio_n = ratio_n + 1;
 }
 }  // namespace
 
 namespace audio_ax {
 void set_limits(float min_ratio, float max_ratio) { MIN_RATIO = min_ratio, MAX_RATIO = max_ratio; }
+void set_stretch(bool on) { stretch_on = on; if (!on) MIN_RATIO = 0.97f; }
 
 bool init()
 {
@@ -162,8 +193,14 @@ bool init()
     init.renderer = AX_INIT_RENDERER_48KHZ;
     AXInitWithParams(&init);
     for (int s = 0; s < SOURCES; s++) {
-        fifo[s] = new (memalign(64, sizeof(Fifo))) Fifo;
-        if (!fifo[s]) return false;
+        void *m = memalign(64, sizeof(Fifo));
+        if (!m) return false;
+        fifo[s] = new (m) Fifo;
+    }
+    {
+        void *m = memalign(64, sizeof(audio_stretch::Stretch));
+        if (!m) return false;
+        stretch = new (m) audio_stretch::Stretch;
     }
     for (int ch = 0; ch < 2; ch++) {
         ring[ch] = (int16_t *)memalign(0x100, RING * sizeof(int16_t));
@@ -208,7 +245,8 @@ void shutdown()
     }
     AXQuit();
     for (int ch = 0; ch < 2; ch++) free(ring[ch]);
-    for (int s = 0; s < SOURCES; s++) free(fifo[s]);  // (Fifo is trivially destructible)
+    for (int s = 0; s < SOURCES; s++) free(fifo[s]);  // (Fifo and Stretch are trivially destructible)
+    free(stretch);
 }
 
 void push(int source, const int16_t *data, size_t frames)
@@ -230,15 +268,16 @@ int stats(char *out, int size)
     if (!ax_ready) return 0;
     const uint32_t n = ratio_n;
     const int len = snprintf(out, size,
-                             " aud fifo=%u/%u lead_min=%u total_max=%u dry=%u (%u frames) overtaken=%u drops=%u ratio=%.2fpct peak=%u",
-                             (unsigned)fifo[0]->level(), (unsigned)fifo[1]->level(), (unsigned)(st_lead_min == RING ? 0 : st_lead_min),
+                             " aud in=%u fifo=%u/%u lead_min=%u total_max=%u dry=%u (%u frames) overtaken=%u drops=%u ratio=%.2fpct tempo=%.1fpct peak=%u",
+                             (unsigned)stretch->level(), (unsigned)fifo[0]->level(), (unsigned)fifo[1]->level(), (unsigned)(st_lead_min == RING ? 0 : st_lead_min),
                              (unsigned)st_total_max, (unsigned)st_dry, (unsigned)st_dry_frames, (unsigned)st_overtaken,
-                             (unsigned)st_drops.load(), n ? ratio_sum / n * 100.0f : 100.0f, (unsigned)st_peak);
+                             (unsigned)st_drops.load(), n ? ratio_sum / n * 100.0f : 100.0f, n ? tempo_sum / n * 100.0f : 100.0f, (unsigned)st_peak);
     st_dry = st_dry_frames = st_overtaken = st_total_max = 0;
     st_drops.store(0);
     st_lead_min = RING;
     st_peak = 0;
     ratio_sum = 0;
+    tempo_sum = 0;
     ratio_n = 0;
     return len;
 }

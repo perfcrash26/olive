@@ -177,6 +177,7 @@ void apply_device_switches(olive::Machine &m)
     if (marker("texceil8")) gx2_renderer()->texceil8 = true, WHBLogPrint("[olive] texceil8 on (M1 ceiling, timing only)");
     if (marker("vbceil")) gx2_renderer()->vbceil = true, WHBLogPrint("[olive] vbceil on (M2 ceiling, timing only)");
     if (marker("nopacerebase")) g_pace_rebase = false, WHBLogPrint("[olive] nopacerebase: catch up after slow stretches");
+    if (marker("nostretch")) audio_ax::set_stretch(false), WHBLogPrint("[olive] nostretch: no time stretching");
     if (marker("audiowide")) audio_ax::set_limits(0.90f, 1.03f), WHBLogPrint("[olive] audiowide: playback ratio 0.90 .. 1.03");
     if (marker("audiodump")) g_audio_dump = true, WHBLogPrint("[olive] audiodump: device output to audio-ac97.raw / audio-apu.raw");
     if (marker("nortclean")) gx2_renderer()->rt_clean = false, WHBLogPrint("[olive] nortclean: clean render targets hashed / decoded as textures again");

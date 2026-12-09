@@ -292,14 +292,15 @@ int emu_thread(int, const char **)
         }
         if (ms_since(ps.perf_at) >= 5000) stats_report(m, ps);  // the 5 s statistics lines (bench_stats.cpp)
         // pace: virtual time must not run ahead of the wall clock
-        // D1 (marker nopacerebase): more than 100 ms behind (a slow stretch) is forgiven: no burst above real time to
-        // catch up (it overfilled the audio and played the game fast)
+        // D1 (marker nopacerebase): more than 1 s behind (a load, a long stall) is forgiven: no long burst above real
+        // time to catch up (it would overfill the audio FIFOs). Smaller deficits are caught up as before: forgiving
+        // from 100 ms cost 1.0..1.8 % in the fight batteries (kit mvc2aud1) and the 341 ms FIFOs absorb the bursts
         static uint64_t forgiven_ms;
         const uint64_t virt_ms = (m.instructions - i0) / 733333, wall_ms = ms_since(t0) - forgiven_ms;
         g_emu_stage = 4;  // pacing sleep
         if (virt_ms > wall_ms + 2) OSSleepTicks(OSMillisecondsToTicks(std::min<uint64_t>(virt_ms - wall_ms, 50)));
         else {
-            if (g_pace_rebase && wall_ms > virt_ms + 100) forgiven_ms += wall_ms - virt_ms - 100, g_pace_forgiven_ms += wall_ms - virt_ms - 100;
+            if (g_pace_rebase && wall_ms > virt_ms + 1000) forgiven_ms += wall_ms - virt_ms - 1000, g_pace_forgiven_ms += wall_ms - virt_ms - 1000;
             OSYieldThread();
         }
     }
