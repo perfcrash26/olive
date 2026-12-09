@@ -171,6 +171,7 @@ void Gx2Renderer::sync()
     // the GPU is done: dropped vertex copies can go, and the cache trimmed to its limit (least recently used first)
     for (void *m : p_->vb_free_later) MEMFreeToDefaultHeap(m);
     p_->vb_free_later.clear();
+    p_->tex_release_pending();  // texinplace: retired texture buffers to the pool
     if (p_->vb_cache.size() > 8192)  // dynamic ranges (no copy) pile up: forget them
         for (auto it = p_->vb_cache.begin(); it != p_->vb_cache.end();) it = it->second.mem ? std::next(it) : p_->vb_cache.erase(it);
     if (p_->vb_cache_bytes > Impl::VB_CACHE_MAX * 3 / 4) {

@@ -121,6 +121,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `methodhist` | video | per-method counters (METHODS line) |
 | `presentdebug` | video | present path diagnostics |
 | `gx2red` | video | debug: clear GX2 targets to red |
+| `notexinplace` | video | GX2 texture cache: a rewritten texture adds a new decoded copy (LRU eviction at the budget) instead of replacing its identity's oldest of 4 versions in place with a pooled buffer (A/B) |
 | `notexmemo` | video | GX2: texture stages always look their texture up (no per-stage memo; T5 A/B) |
 | `noshadercache` | video | GX2: no compiled-shader cache file (olive-shaders.bin in the game folder): every pair compiles (W13 A/B) |
 | `nosmallcblk` | video | GX2: translated vertex programs always get the full 195-vec4 constant block (T4 A/B) |

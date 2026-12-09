@@ -170,6 +170,14 @@ void stats_video(olive::Machine &m, PerfState &ps)
                                      gx2.tex_cache_mb, gx2.tex_heap_free_mb, (unsigned long long)(gx2.tex_evictions - pev),
                                      (unsigned long long)(gx2.tex_evicted - pet), (unsigned long long)(gx2.tex_evicted_kb - pek));
                         pev = gx2.tex_evictions, pet = gx2.tex_evicted, pek = gx2.tex_evicted_kb;
+                        static uint64_t pnw, pnt, prp, pph, pha;  // texinplace: occupancy now, entries made in this window
+                        WHBLogPrintf("[olive] TEXOCC %s | live %llu KB in %llu copies, spare %llu KB | new %llu (%llu us): in place %llu, pool %llu, heap %llu",
+                                     gx2.tex_inplace ? "inplace" : "notexinplace", (unsigned long long)(gx2.tex_live_bytes >> 10),
+                                     (unsigned long long)gx2.tex_live_n, (unsigned long long)(gx2.tex_spare_bytes >> 10),
+                                     (unsigned long long)(gx2.tex_news - pnw), (unsigned long long)OSTicksToMicroseconds(gx2.tex_new_ticks - pnt),
+                                     (unsigned long long)(gx2.tex_replaced - prp), (unsigned long long)(gx2.tex_pool_hits - pph),
+                                     (unsigned long long)(gx2.tex_heap_allocs - pha));
+                        pnw = gx2.tex_news, pnt = gx2.tex_new_ticks, prp = gx2.tex_replaced, pph = gx2.tex_pool_hits, pha = gx2.tex_heap_allocs;
                         pcl = gx2.ctx_loads, pcs = gx2.ctx_skips, psc = gx2.state_calls, pss = gx2.state_skips, ptf = gx2.tex_fast_hits;
                     }
                     {  // W13: shader pairs compiled (CafeGLSL) vs loaded from the cache file in this window

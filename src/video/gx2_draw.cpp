@@ -422,7 +422,7 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
             palkey = (uint64_t)t.t[8] << 32 | h | 1ull << 63;
         }
         const bool notex = gceil_notex && P.notex_have[i];  // G ceiling: no lookups, no decode
-        const bool memo_hit = notex || (tex_memo && rw && memo.entry && memo.evict_gen == P.evict_gen && memo.targets_gen == P.targets_gen &&
+        const bool memo_hit = notex || (tex_memo && rw && memo.entry && memo.evict_gen == P.evict_gen && memo.entry->gen == memo.gen && memo.targets_gen == P.targets_gen &&
                               memo.vkey == mkey && memo.t7 == t.t[7] && memo.pal == palkey && memo.stamp == rw->stamp(rw->ctx, tb, src_bytes) + 1);
         // G3 fast map: any watched texture unchanged since it was decoded (same identity, page stamp, no eviction or
         // new render target since): one lookup instead of the bytes-hash and copy-cache lookups
@@ -430,7 +430,8 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
         Impl::TexEntry *fast_e = nullptr;
         if (!memo_hit && gx2_cache && rw) {
             auto f = P.tex_fast.find(fkey);
-            if (f != P.tex_fast.end() && f->second.evict_gen == P.evict_gen && f->second.targets_gen == P.targets_gen &&
+            if (f != P.tex_fast.end() && f->second.evict_gen == P.evict_gen && f->second.entry->gen == f->second.gen &&
+                f->second.targets_gen == P.targets_gen &&
                 f->second.stamp == rw->stamp(rw->ctx, tb, src_bytes) + 1)
                 fast_e = f->second.entry;
         }
@@ -445,7 +446,7 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
                 tex_fast_hits++;
                 const auto &f = P.tex_fast[fkey];
                 memo.entry = fast_e, memo.vkey = mkey, memo.t7 = t.t[7], memo.pal = palkey, memo.stamp = f.stamp,
-                memo.evict_gen = P.evict_gen, memo.targets_gen = P.targets_gen;
+                memo.evict_gen = P.evict_gen, memo.targets_gen = P.targets_gen, memo.gen = f.gen;
             } else tex_memo_hits++;
             tex_reused++;
             hash_ticks += OSGetSystemTime() - th;
@@ -526,13 +527,10 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
             GX2CalcSurfaceSizeAndAlignment(&sf);
             if (!hit) {
                 P.tex_cache_size();
-                if (P.tex_cache_bytes + sf.imageSize > P.tex_cache_max) P.evict_textures();
-                Impl::TexEntry e;
-                e.mem = gpu_alloc(sf.imageSize, sf.alignment);
-                e.size = sf.imageSize;
-                if (!e.mem) return false;  // out of GPU memory: this draw goes to the software renderer
-                P.tex_cache_bytes += e.size;
-                it = P.tex_cache.emplace(key, e).first;
+                const OSTime tn = OSGetSystemTime();
+                it = P.tex_new(key, sf.imageSize, sf.alignment);  // (texinplace: a slot's oldest version re-keyed)
+                tex_new_ticks += OSGetSystemTime() - tn, tex_news++;
+                if (it == P.tex_cache.end()) return false;  // out of GPU memory: this draw goes to the software renderer
                 if (texceil8 && t.color == 0x0B) P.ceil8[ckey] = key;
             }
             sf.image = it->second.mem;
@@ -546,10 +544,10 @@ bool Gx2Renderer::draw_impl(Nv2a &g, const std::vector<Nv2aVtx> *tris, const flo
         it->second.used = P.draw_no;
         if (watchable) {  // T5: remember it for this stage (the stamp it was validated at)
             memo.entry = &it->second, memo.vkey = vkey, memo.t7 = t.t[7], memo.stamp = valid ? valid->stamp : armed_stamp,
-            memo.evict_gen = P.evict_gen, memo.targets_gen = P.targets_gen;
+            memo.evict_gen = P.evict_gen, memo.targets_gen = P.targets_gen, memo.gen = it->second.gen;
             if (gx2_cache) {  // G3: and in the fast map
                 if (P.tex_fast.size() > 8192) P.tex_fast.clear();
-                P.tex_fast[fkey] = Impl::TexFast{&it->second, memo.stamp, P.evict_gen, P.targets_gen};
+                P.tex_fast[fkey] = Impl::TexFast{&it->second, memo.stamp, P.evict_gen, P.targets_gen, it->second.gen};
             }
         } else
             memo.entry = nullptr;

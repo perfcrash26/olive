@@ -24,6 +24,8 @@ void gpu_setup(olive::Machine &m)
     gx2.rtt_swz = !marker("nortswz");          // B2d A/B
     gx2.small_cblk = !marker("nosmallcblk");   // T4 A/B
     gx2.tex_memo = !marker("notexmemo");       // T5 A/B
+    gx2.tex_inplace = !marker("notexinplace");  // texinplace A/B
+    if (!gx2.tex_inplace) WHBLogPrint("[olive] notexinplace: a rewritten texture adds a decoded copy (LRU at the budget)");
     gx2.shader_cache = !marker("noshadercache");  // W13 A/B
     if (gx2.shader_cache && m.gpu.hw == &gx2) {
         gx2.shader_cache_load(m.vfs.root + "/olive-shaders.bin");

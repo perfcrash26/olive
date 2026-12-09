@@ -123,6 +123,12 @@ public:
     uint64_t ctx_loads = 0, ctx_skips = 0, state_calls = 0, state_skips = 0, tex_fast_hits = 0, pal_memo_hits = 0;
     uint64_t tex_evictions = 0, tex_evicted = 0, tex_evicted_kb = 0;  // texture cache evictions (passes, textures, KB)
     uint32_t tex_cache_mb = 0, tex_heap_free_mb = 0;                  // its budget, and the heap free when it was sized
+    // texinplace (marker notexinplace: off): a rewritten texture replaces its identity's oldest of 4 decoded versions in
+    // place, its buffer from a pool of retired same-size buffers once the GPU is idle (gx2_internal.h, tex_new)
+    bool tex_inplace = true;
+    uint64_t tex_news = 0, tex_new_ticks = 0;  // cache entries made (misses), OSTime in making them (eviction, allocation)
+    uint64_t tex_replaced = 0, tex_pool_hits = 0, tex_heap_allocs = 0;  // of those: re-keyed in place; buffers from the pool / the heap
+    uint64_t tex_live_bytes = 0, tex_live_n = 0, tex_spare_bytes = 0;  // occupancy: decoded copies (bytes, count), retired + pooled bytes
     void state_lost();  // GX2 was shut down / re-initialised (park): reload everything at the next draw  // G ceiling (marker gceilnotex): each stage reuses its first texture (timing only)
     bool gceil_nowait = false;  // G ceiling (marker gceilnowait): 7 of 8 syncs skip GX2DrawDone (timing only)
     uint32_t gceil_n = 0;

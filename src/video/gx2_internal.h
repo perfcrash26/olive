@@ -460,12 +460,136 @@ struct Gx2Renderer::Impl {
     typedef std::array<uint64_t, 6> TexKey;  // base, format, size, bytes hash, image rect, palette (I8: register ^ its bytes' hash)
     struct TexEntry {
         void *mem = nullptr;
-        uint32_t size = 0;
+        uint32_t size = 0, align = 0;
         uint64_t used = 0;  // draw_no of the last draw that sampled it
         GX2Texture tex;     // its GX2 setup (surface size, registers), once made
         bool has_tex = false;
+        uint32_t gen = 0;   // bumped when texinplace re-keys the entry to a newer version (memo / fast pointers check it)
     };
     std::map<TexKey, TexEntry> tex_cache;
+    // texinplace (marker notexinplace: off): a guest texture identity (TexKey without the bytes hash and palette: base,
+    // format, size, rect) keeps at most TEX_VERSIONS decoded versions. A new version past that takes over the least
+    // recently used one's map node (re-keyed, gen bumped). Its old buffer may still be sampled by queued draws, so it
+    // waits in tex_pending until the GPU is idle (the next waiting sync or an eviction), then goes to tex_pool (free
+    // buffers by size and alignment), where the next decode of that size takes it instead of a heap allocation. A
+    // rewritten slot (MvC2's sprite slots and hit-flash palettes) so keeps a bounded set of copies instead of one dead
+    // copy per rewrite (the 192 MB budget filled in 17 s of a live fight, then evictions with GX2DrawDone).
+    static constexpr unsigned TEX_VERSIONS = 4;
+    static constexpr uint64_t TEX_POOL_MAX = 16u << 20;
+    typedef std::map<TexKey, TexEntry>::iterator TexIt;
+    typedef std::array<uint64_t, 4> TexId;
+    struct TexSlot {
+        TexIt v[TEX_VERSIONS];
+        unsigned n = 0;
+    };
+    std::map<TexId, TexSlot> tex_slots;
+    static TexId tex_id(const TexKey &k) { return TexId{k[0], k[1], k[2], k[4]}; }
+    static uint64_t pool_key(uint32_t size, uint32_t align) { return (uint64_t)size << 32 | align; }
+    std::vector<std::pair<void *, uint64_t>> tex_pending;  // retired buffers (pool_key) the GPU may still read
+    std::map<uint64_t, std::vector<void *>> tex_pool;       // free buffers by pool_key
+    uint64_t tex_spare_bytes = 0, tex_pool_bytes = 0;       // spare: pending + pool (counted against the budget)
+    // a decoded-copy buffer: a pooled one of that size first (texinplace)
+    void *tex_mem(uint32_t size, uint32_t align)
+    {
+        auto p = tex_pool.find(pool_key(size, align));
+        if (p != tex_pool.end() && !p->second.empty()) {
+            void *m = p->second.back();
+            p->second.pop_back();
+            tex_pool_bytes -= size, tex_spare_bytes -= size;
+            owner->tex_pool_hits++;
+            return m;
+        }
+        owner->tex_heap_allocs++;
+        return gpu_alloc(size, align);
+    }
+    // the GPU is idle (after GX2DrawDone): retired buffers may be written again
+    void tex_release_pending()
+    {
+        for (auto &b : tex_pending) {
+            const uint32_t size = (uint32_t)(b.second >> 32);
+            if (tex_pool_bytes + size > TEX_POOL_MAX) {
+                MEMFreeToDefaultHeap(b.first);
+                tex_spare_bytes -= size;
+                continue;
+            }
+            tex_pool[b.second].push_back(b.first);
+            tex_pool_bytes += size;
+        }
+        tex_pending.clear();
+        tex_publish();
+    }
+    // the GPU is idle: every spare buffer back to the heap (eviction)
+    void tex_free_spare()
+    {
+        for (auto &b : tex_pending) MEMFreeToDefaultHeap(b.first);
+        tex_pending.clear();
+        for (auto &kv : tex_pool)
+            for (void *m : kv.second) MEMFreeToDefaultHeap(m);
+        tex_pool.clear();
+        tex_spare_bytes = tex_pool_bytes = 0;
+    }
+    // an entry leaves the cache: forget it in its identity's version list
+    void tex_slot_drop(TexIt it)
+    {
+        auto s = tex_slots.find(tex_id(it->first));
+        if (s == tex_slots.end()) return;
+        TexSlot &sl = s->second;
+        for (unsigned j = 0; j < sl.n; j++)
+            if (sl.v[j] == it) {
+                sl.v[j] = sl.v[--sl.n];
+                break;
+            }
+        if (!sl.n) tex_slots.erase(s);
+    }
+    void tex_publish()  // occupancy for the TEXCACHE line (read by the stats thread)
+    {
+        owner->tex_live_bytes = tex_cache_bytes, owner->tex_live_n = tex_cache.size(), owner->tex_spare_bytes = tex_spare_bytes;
+    }
+    // a new cache entry for key (not in the cache), its buffer of size / align not yet decoded (has_tex false);
+    // tex_cache.end() when out of memory
+    TexIt tex_new(const TexKey &key, uint32_t size, uint32_t align)
+    {
+        const bool inplace = owner->tex_inplace;
+        const TexId id = tex_id(key);
+        if (inplace) {
+            TexSlot &s = tex_slots[id];
+            if (s.n == TEX_VERSIONS) {
+                // the least recently used version not sampled by this draw (one sampled by an earlier stage of this
+                // draw keeps its buffer: queued draws only read the old buffer, which waits in tex_pending)
+                unsigned vi = TEX_VERSIONS;
+                for (unsigned j = 0; j < s.n; j++)
+                    if (s.v[j]->second.used < draw_no && (vi == TEX_VERSIONS || s.v[j]->second.used < s.v[vi]->second.used)) vi = j;
+                if (vi < TEX_VERSIONS) {
+                    void *m = tex_mem(size, align);
+                    if (!m) return tex_cache.end();
+                    auto nh = tex_cache.extract(s.v[vi]);
+                    TexEntry &e = nh.mapped();
+                    tex_pending.push_back({e.mem, pool_key(e.size, e.align)});
+                    tex_spare_bytes += e.size;
+                    tex_cache_bytes = tex_cache_bytes - e.size + size;
+                    e.mem = m, e.size = size, e.align = align, e.used = 0, e.has_tex = false, e.gen++;
+                    nh.key() = key;
+                    s.v[vi] = tex_cache.insert(std::move(nh)).position;
+                    owner->tex_replaced++;
+                    tex_publish();
+                    return s.v[vi];
+                }
+            }
+        }
+        if (tex_cache_bytes + tex_spare_bytes + size > tex_cache_max) evict_textures();
+        TexEntry e;
+        e.mem = inplace ? tex_mem(size, align) : gpu_alloc(size, align);
+        e.size = size, e.align = align;
+        if (!e.mem) return tex_cache.end();
+        tex_cache_bytes += e.size;
+        TexIt it = tex_cache.emplace(key, e).first;
+        if (inplace) {
+            TexSlot &s = tex_slots[id];  // (again: the eviction may have dropped it)
+            if (s.n < TEX_VERSIONS) s.v[s.n++] = it;  // else every version is in this draw: untracked, LRU evicts it
+        }
+        tex_publish();
+        return it;
+    }
     // texceil8 (M1 ceiling, timing only): an I8 texture's first decoded copy by address / format / size
     std::map<std::array<uint64_t, 3>, TexKey> ceil8;
     // texture fast map: a watched texture's identity -> its cached copy, valid at a page stamp (as tex_memo, for any
@@ -473,6 +597,7 @@ struct Gx2Renderer::Impl {
     struct TexFast {
         TexEntry *entry = nullptr;
         uint64_t stamp = 0, evict_gen = 0, targets_gen = 0;
+        uint32_t gen = 0;  // entry->gen when it was remembered (texinplace re-keys entries)
     };
     struct ArrHash6 {
         size_t operator()(const std::array<uint64_t, 6> &a) const
@@ -491,6 +616,7 @@ struct Gx2Renderer::Impl {
         uint64_t t7 = 0, stamp = 0;  // stamp: the page-watch stamp + 1 it was validated at
         uint64_t pal = 0;            // the palette key it was validated with (I8 textures)
         uint64_t evict_gen = 0, targets_gen = 0;
+        uint32_t gen = 0;  // entry->gen when it was remembered
     };
     TexMemo tex_memo[4];
     uint64_t evict_gen = 0, targets_gen = 0;  // bumped by evict_textures / a new render target
@@ -538,12 +664,14 @@ struct Gx2Renderer::Impl {
     ~Impl()
     {
         for (auto &kv : tex_cache) MEMFreeToDefaultHeap(kv.second.mem);
+        tex_free_spare();
     }
     void evict_textures()
     {
         GX2DrawDone();  // queued draws may still sample what goes
         evict_gen++;
         owner->tex_evictions++;
+        tex_free_spare();  // (texinplace) retired and pooled buffers first
         std::vector<std::pair<uint64_t, TexKey>> lru;
         for (auto &kv : tex_cache) lru.push_back({kv.second.used, kv.first});
         std::sort(lru.begin(), lru.end());
@@ -553,8 +681,10 @@ struct Gx2Renderer::Impl {
             MEMFreeToDefaultHeap(it->second.mem);
             tex_cache_bytes -= it->second.size;
             owner->tex_evicted++, owner->tex_evicted_kb += it->second.size >> 10;
+            tex_slot_drop(it);
             tex_cache.erase(it);
         }
+        tex_publish();
     }
     // a texture over guest RAM that a target holds newer pixels for (render to texture): sync first
     bool overlaps_dirty(uint32_t lo, uint32_t hi) const
