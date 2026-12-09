@@ -13,10 +13,22 @@ void iosb(Machine &m, uint32_t p, uint32_t status, uint32_t info)
     m.wr32(p, status);
     m.wr32(p + 4, info);
 }
+// a read-only (disc) path: a 0-byte file without an extension is an empty folder. Some disc extractors write a
+// disc's empty folders as 0-byte files (MvC2's Media\Sounds: DirectMusic's SetSearchDirectory failed there and the
+// game ran without its sound-effects engine); a real disc file without extension or data is not plausible
+static HostStat disc_stat(const std::string &host, bool ro)
+{
+    HostStat st = Vfs::stat(host);
+    if (!ro || !st.exists || st.dir || st.size) return st;
+    const size_t slash = host.find_last_of('/');
+    if (host.find('.', slash == std::string::npos ? 0 : slash + 1) != std::string::npos) return st;
+    st.dir = true;
+    return st;
+}
 // an open file: fstat, because a path stat can report a stale size while the file is open (Cemu)
 HostStat file_stat(const OpenFile &f)
 {
-    HostStat st = Vfs::stat(f.host_path);
+    HostStat st = disc_stat(f.host_path, f.read_only);
     struct stat s;
     if (f.fd >= 0 && ::fstat(f.fd, &s) == 0) st.size = (uint64_t)s.st_size;
     return st;
@@ -162,7 +174,8 @@ uint32_t create_file(Call &k, uint32_t handle_out, uint32_t oa, uint32_t io, uin
         iosb(m, io, STATUS_OBJECT_PATH_NOT_FOUND, 0);
         return STATUS_OBJECT_PATH_NOT_FOUND;
     }
-    HostStat st = Vfs::stat(host);
+    HostStat st = disc_stat(host, ro);
+    if (st.dir && ro && !Vfs::stat(host).dir) m.logf("[io] %s: a 0-byte file on the disc, opened as an empty folder", nt.c_str());
     uint32_t info = FILE_OPENED;
     auto fail = [&](uint32_t s) {
         if (m.trace_io) m.logf("[io] open %s -> %s: status %08x", nt.c_str(), host.c_str(), s);
@@ -607,7 +620,7 @@ K(NtQueryDirectoryFile)
     }
     if (len < name_at) { iosb(m, io, STATUS_BUFFER_TOO_SMALL, 0); return STATUS_BUFFER_TOO_SMALL; }
     const std::string &n = f->entries[f->next];
-    HostStat st = Vfs::stat(f->host_path + "/" + n);
+    HostStat st = disc_stat(f->host_path + "/" + n, f->read_only);
     m.zero(p, name_at);
     m.wr32(p + 4, (uint32_t)f->next);
     if (cls == 12) m.wr32(p + 8, (uint32_t)n.size());
@@ -630,7 +643,7 @@ K(NtQueryFullAttributesFile)
     std::string nt = oa_path(k.m, k.arg(0)), host;
     bool ro;
     if (!k.m.vfs.map(nt, host, ro)) return STATUS_OBJECT_PATH_NOT_FOUND;
-    HostStat st = Vfs::stat(host);
+    HostStat st = disc_stat(host, ro);
     if (!st.exists) return Vfs::stat(parent_of(host)).dir ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_PATH_NOT_FOUND;
     write_net_open(k.m, k.arg(1), st, ro);
     return STATUS_SUCCESS;
