@@ -309,6 +309,19 @@ void eeprom_image(uint8_t e[256])
     auto put = [&](int off, uint32_t v) { e[off] = (uint8_t)v; e[off + 1] = (uint8_t)(v >> 8); e[off + 2] = (uint8_t)(v >> 16); e[off + 3] = (uint8_t)(v >> 24); };
     put(0x58, 0x00400100);  // NTSC-M
     put(0x90, 1);           // English
+    // the factory and user sections' checksums (the first dword of each): the complement of the 64-bit sum of the
+    // section's other dwords folded to 32 bits, as the kernel / dashboard compute it
+    auto crc = [&](int from, int len) {
+        uint32_t high = 0, low = 0;
+        for (int i = from; i < from + len; i += 4) {
+            const uint32_t v = e[i] | e[i + 1] << 8 | e[i + 2] << 16 | (uint32_t)e[i + 3] << 24;
+            const uint64_t sum = ((uint64_t)high << 32 | low) + v;
+            high = (uint32_t)(sum >> 32), low = (uint32_t)sum;
+        }
+        return ~(high + low);
+    };
+    put(0x30, crc(0x34, 0x2C));
+    put(0x60, crc(0x64, 0x5C));
 }
 K(ExQueryNonVolatileSetting)
 {
@@ -318,6 +331,8 @@ K(ExQueryNonVolatileSetting)
     uint32_t idx = k.arg(0), type = 4, off = 0, size = 4;
     switch (idx) {
     case 0xFFFF: type = 3; off = 0; size = 256; break;  // XC_MAX_ALL: the whole EEPROM, REG_BINARY
+    case 0x00FF: type = 3; off = 0x60; size = 0x60; break;  // XC_MAX_OS: the user section (language, video, audio...)
+    case 0x01FF: type = 3; off = 0x30; size = 0x30; break;  // XC_MAX_FACTORY: the factory section
     case 0x0000: off = 0x64; break;                     // XC_TIMEZONE_BIAS
     case 0x0007: off = 0x90; break;                     // XC_LANGUAGE
     case 0x0008: off = 0x94; break;                     // XC_VIDEO
