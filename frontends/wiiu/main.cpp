@@ -17,6 +17,8 @@ OSMutex g_lock;
 OSMutex g_io;
 olive::GuestPad g_pad_in;
 std::string g_save_dir = "/vol/external01/wiiu/olive";
+bool g_pace_rebase = true;  // marker nopacerebase (D1)
+uint64_t g_pace_forgiven_ms;  // pacing: time behind that was forgiven (AUDIO line)
 bool g_audio_dump = false;  // marker audiodump  // the save-state hotkey writes save-<vblank>.xst here
 volatile bool g_save_req;  // the hotkey was pressed: the emulator thread saves at its next safe point
 std::vector<int16_t> g_pcm_out, g_mix_out;
@@ -282,16 +284,24 @@ int emu_thread(int, const char **)
                 if (to.size() < 48000 * 2) to.insert(to.end(), from.begin(), from.end());  // at most ~1 s waiting
                 from.clear();
             };
-            take(m.ac97.out, g_pcm_out);
-            take(m.apu_out, g_mix_out);
+            if (g_audio_dump) take(m.ac97.out, g_pcm_out), take(m.apu_out, g_mix_out);  // copies for the dump files
             OSUnlockMutex(&g_io);
+            // D1: straight to the output FIFOs from this thread (the APU mix comes from here only without apucore0)
+            if (!m.ac97.out.empty()) audio_ax::push(audio_ax::SRC_AC97, m.ac97.out.data(), m.ac97.out.size() / 2), m.ac97.out.clear();
+            if (!m.apu_out.empty()) audio_ax::push(audio_ax::SRC_APU, m.apu_out.data(), m.apu_out.size() / 2), m.apu_out.clear();
         }
         if (ms_since(ps.perf_at) >= 5000) stats_report(m, ps);  // the 5 s statistics lines (bench_stats.cpp)
         // pace: virtual time must not run ahead of the wall clock
-        const uint64_t virt_ms = (m.instructions - i0) / 733333, wall_ms = ms_since(t0);
+        // D1 (marker nopacerebase): more than 100 ms behind (a slow stretch) is forgiven: no burst above real time to
+        // catch up (it overfilled the audio and played the game fast)
+        static uint64_t forgiven_ms;
+        const uint64_t virt_ms = (m.instructions - i0) / 733333, wall_ms = ms_since(t0) - forgiven_ms;
         g_emu_stage = 4;  // pacing sleep
         if (virt_ms > wall_ms + 2) OSSleepTicks(OSMillisecondsToTicks(std::min<uint64_t>(virt_ms - wall_ms, 50)));
-        else OSYieldThread();
+        else {
+            if (g_pace_rebase && wall_ms > virt_ms + 100) forgiven_ms += wall_ms - virt_ms - 100, g_pace_forgiven_ms += wall_ms - virt_ms - 100;
+            OSYieldThread();
+        }
     }
     g_done = true;
     sampler_stop();
@@ -526,18 +536,15 @@ int main(int, char **)
                 static unsigned flushes;
                 if (++flushes % 64 == 0) { if (fa) fflush(fa); if (fp) fflush(fp); }
             }
-            // AC97 PCM out and the APU mix, both 48 kHz stereo: summed sample by sample
-            if (pcm.size() < mix.size()) pcm.swap(mix);
-            for (size_t i = 0; i < mix.size(); i++) {
-                int v = pcm[i] + mix[i];
-                pcm[i] = (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
-            }
-            if (!pcm.empty()) audio_ax::push(pcm.data(), pcm.size() / 2);
+            // (D1: the sources go to the AX FIFOs from the threads that make them; the AX callback sums them)
         }
         if (audio && ms_since(aud_at) >= 5000) {
             char b[200];
             if (audio_ax::stats(b, sizeof b) > 0) WHBLogPrintf("[olive] AUDIO%s", b);
             static uint64_t pcj, pcb, pcf, pcm;
+            static uint64_t pfg;
+            WHBLogPrintf("[olive] PACE forgiven %llu ms", (unsigned long long)(g_pace_forgiven_ms - pfg));
+            pfg = g_pace_forgiven_ms;
             WHBLogPrintf("[olive] APUCAP jobs %llu, bytes %llu, runs not fitting %llu, bytes read live %llu", (unsigned long long)(g_m->apu_cap_jobs - pcj),
                          (unsigned long long)(g_m->apu_cap_bytes - pcb), (unsigned long long)(g_m->apu_cap_full - pcf), (unsigned long long)(g_m->apu_cap_miss - pcm));
             pcj = g_m->apu_cap_jobs, pcb = g_m->apu_cap_bytes, pcf = g_m->apu_cap_full, pcm = g_m->apu_cap_miss;

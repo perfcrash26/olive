@@ -1,8 +1,11 @@
-// Wii U audio out through AX, from our pcsx port's wiiu_common/audio_ax.c (itself from the nullDC port; both
-// console-proven, exit order included): two AX voices, left and right, each looping over a ring of 16-bit samples.
-// The writer stays ahead of the play position in small cache-flushed blocks; the AX frame callback (every 3 ms)
-// tracks the play position and steers the resampling ratio by how much is queued, so playback follows the rate the
-// emulator really produces. The emulator paces itself by the wall clock, so a full ring drops instead of waiting.
+// Wii U audio out through AX (D1, 2026-12-08; after the Citra port's sink, citra_wiiu wiiu_ax_sink.cpp): two AX voices,
+// left and right, looping over a ring of 16-bit samples, started once and never stopped. Each sound source (0 the APU
+// mix, 1 AC97 PCM out) pushes into its own lock-free single-producer FIFO (about 340 ms) from the thread that makes
+// the samples (the APU render thread, the emulator thread); nothing goes through the main thread. The AX frame
+// callback (every 3 ms) is the only consumer: it keeps the voices' ring LEAD frames ahead of playback from the FIFOs
+// (the sources summed), writes silence only when everything ran dry (counted), and steers the playback ratio slowly
+// within 0.97..1.01 by the total buffered, so a game producing 98.8 % of real time plays slightly low instead of
+// with gaps. A full FIFO drops the newest samples (counted; the pacing rebase keeps the emulator from sprinting).
 #include "audio_ax.h"
 
 #include <coreinit/cache.h>
@@ -10,105 +13,147 @@
 #include <sndcore2/device.h>
 #include <sndcore2/voice.h>
 
+#include <atomic>
 #include <malloc.h>
+#include <new>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
 namespace {
-constexpr uint32_t RING = 8192;          // samples per channel in each voice's loop (170 ms at 48 kHz), a power of two
-uint32_t MAX_QUEUED = 6144;              // at most this much unplayed (128 ms); more is dropped (was 4096: marker noaudiofast)
-constexpr uint32_t TARGET_QUEUED = 2400; // what the rate steering aims for (50 ms)
-constexpr uint32_t MIN_QUEUED = 256;     // below this (5 ms) the voices stop
-constexpr uint32_t START_QUEUED = 960;   // and start again from this much (20 ms)
-constexpr uint32_t BLOCK = 64;           // samples written and flushed at a time
-constexpr float MIN_SPEED = 0.60f;
-float MAX_SPEED = 1.03f;  // playback may run 3 % fast to drain bursts at full speed (was 1.005: drops, console gceil2)
+constexpr uint32_t RING = 8192;    // frames per channel in each voice's loop (170 ms), a power of two
+constexpr uint32_t LEAD = 2880;    // frames the callback keeps written ahead of playback (60 ms)
+constexpr uint32_t LOW = 480;      // below this lead (10 ms) with nothing queued: silence is written (a gap)
+constexpr uint32_t START = 1440;   // the voices start once this much is written (30 ms)
+constexpr uint32_t FIFO = 16384;   // frames per source FIFO (341 ms), a power of two
+constexpr uint32_t TARGET = LEAD + 2400;  // total buffered (ring lead + FIFO) the steering aims for (110 ms)
+float MIN_RATIO = 0.97f, MAX_RATIO = 1.01f;
+constexpr float GAIN = 0.03f;      // ratio change per unit of relative error
+constexpr float SMOOTH = 0.0015f;  // per callback (3 ms): a ~2 s time constant, so the pitch glides
+
+struct Fifo {
+    int16_t buf[FIFO * 2];  // L, R interleaved
+    std::atomic<uint32_t> w{0}, r{0};  // frame counters (wrap)
+    uint32_t level() const { return w.load(std::memory_order_acquire) - r.load(std::memory_order_acquire); }
+};
+Fifo *fifo[audio_ax::SOURCES];
 
 int16_t *ring[2];
 AXVoice *voice[2];
-volatile uint32_t write_pos, play_pos;
+uint32_t write_pos;  // callback only
 volatile bool playing, ax_ready;
-int16_t block[2][BLOCK];
-uint32_t block_fill;
-float speed = 1.0f, applied = 1.0f;
-volatile float speed_sum;
-volatile uint32_t speed_n;
-volatile uint32_t st_underruns, st_drops, st_stalls, st_qmin = RING, st_qmax;
+float ratio = 1.0f, applied = 1.0f;
+volatile float ratio_sum;
+volatile uint32_t ratio_n;
+volatile uint32_t st_dry, st_dry_frames, st_overtaken, st_lead_min = RING, st_total_max;
+std::atomic<uint32_t> st_drops{0};
 uint32_t st_peak;
 
-inline uint32_t queued() { return (write_pos - play_pos) & (RING - 1); }
-
-void start_voices()
+void flush_ring(uint32_t from, uint32_t n)
 {
-    const uint32_t p = play_pos;
+    const uint32_t first = n < RING - from ? n : RING - from;
     for (int ch = 0; ch < 2; ch++) {
-        AXVoiceBegin(voice[ch]);
-        AXSetVoiceCurrentOffset(voice[ch], p);
-        AXSetVoiceState(voice[ch], AX_VOICE_STATE_PLAYING);
-        AXVoiceEnd(voice[ch]);
+        DCFlushRange(&ring[ch][from], first * sizeof(int16_t));
+        if (first < n) DCFlushRange(&ring[ch][0], (n - first) * sizeof(int16_t));
     }
+}
+
+void start_voices(uint32_t at)
+{
+    AXVoiceBegin(voice[0]);
+    AXVoiceBegin(voice[1]);
+    for (int ch = 0; ch < 2; ch++) {
+        AXSetVoiceCurrentOffset(voice[ch], at);
+        AXSetVoiceState(voice[ch], AX_VOICE_STATE_PLAYING);
+    }
+    AXVoiceEnd(voice[1]);
+    AXVoiceEnd(voice[0]);
     playing = true;
 }
 
 void frame_callback()
 {
-    static uint32_t still;
     if (!ax_ready) return;
-    AXVoiceOffsets o;
-    AXGetVoiceOffsets(voice[0], &o);
-    const uint32_t pos = o.currentOffset & (RING - 1);
-    still = playing && pos == play_pos ? still + 1 : 0;
-    play_pos = pos;
-    const uint32_t q = queued();
+    uint32_t play = 0;
     if (playing) {
-        if (q < st_qmin) st_qmin = q;
-        if (q > st_qmax) st_qmax = q;
+        AXVoiceOffsets o;
+        AXGetVoiceOffsets(voice[0], &o);
+        play = o.currentOffset & (RING - 1);
+    } else {
+        play = 0;  // not started: the ring is written from 0 and the voices start there
     }
-    if (still >= 30) st_stalls++;
-    if (playing && (q < MIN_QUEUED || still >= 30)) {
-        AXSetVoiceState(voice[0], AX_VOICE_STATE_STOPPED);
-        AXSetVoiceState(voice[1], AX_VOICE_STATE_STOPPED);
-        playing = false;
-        st_underruns++;
+    uint32_t lead = (write_pos - play) & (RING - 1);
+    if (playing && lead > RING - LEAD) {  // playback passed the write position (should not happen: silence keeps it ahead)
+        st_overtaken++;
+        write_pos = play, lead = 0;
+    }
+    if (playing && lead < st_lead_min) st_lead_min = lead;
+    uint32_t avail[audio_ax::SOURCES], most = 0;
+    for (int s = 0; s < audio_ax::SOURCES; s++) {
+        avail[s] = fifo[s]->level();
+        if (avail[s] > most) most = avail[s];
+    }
+    // refill to LEAD from the sources (summed; a source with less contributes silence past its end)
+    if (lead < LEAD && most) {
+        const uint32_t n = LEAD - lead < most ? LEAD - lead : most, w0 = write_pos;
+        for (uint32_t i = 0; i < n; i++) {
+            int l = 0, r = 0;
+            for (int s = 0; s < audio_ax::SOURCES; s++) {
+                if (i >= avail[s]) continue;
+                const int16_t *f = &fifo[s]->buf[((fifo[s]->r.load(std::memory_order_relaxed) + i) & (FIFO - 1)) * 2];
+                l += f[0], r += f[1];
+            }
+            l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
+            r = r > 32767 ? 32767 : r < -32768 ? -32768 : r;
+            const uint32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
+            if (al > st_peak) st_peak = al;
+            if (ar > st_peak) st_peak = ar;
+            ring[0][(w0 + i) & (RING - 1)] = (int16_t)l;
+            ring[1][(w0 + i) & (RING - 1)] = (int16_t)r;
+        }
+        for (int s = 0; s < audio_ax::SOURCES; s++)
+            fifo[s]->r.store(fifo[s]->r.load(std::memory_order_relaxed) + (n < avail[s] ? n : avail[s]), std::memory_order_release);
+        flush_ring(w0, n);
+        write_pos = (w0 + n) & (RING - 1);
+        lead += n;
+        for (int s = 0; s < audio_ax::SOURCES; s++) avail[s] -= n < avail[s] ? n : avail[s];
+    }
+    // nothing left and the voices about to run out: silence keeps them ahead (a gap, but no stop / restart click)
+    if (playing && lead < LOW) {
+        const uint32_t n = LOW - lead, w0 = write_pos;
+        for (uint32_t i = 0; i < n; i++) ring[0][(w0 + i) & (RING - 1)] = ring[1][(w0 + i) & (RING - 1)] = 0;
+        flush_ring(w0, n);
+        write_pos = (w0 + n) & (RING - 1);
+        lead += n;
+        st_dry++, st_dry_frames += n;
+    }
+    if (!playing) {
+        if (lead >= START) start_voices(0);
         return;
     }
-    if (!playing) return;
-    // proportional steering toward TARGET_QUEUED, smoothed so the pitch glides
-    float want = 1.0f + 0.5f * ((float)q - (float)TARGET_QUEUED) / (float)TARGET_QUEUED;
-    want = want < MIN_SPEED ? MIN_SPEED : want > MAX_SPEED ? MAX_SPEED : want;
-    speed += (want - speed) * 0.02f;
-    if (speed - applied > 0.0005f || applied - speed > 0.0005f) {
-        applied = speed;
+    // the ratio: slowly toward 1 + GAIN x the relative error of the total buffered
+    uint32_t queued = 0;  // what is left in the fullest source
+    for (int s = 0; s < audio_ax::SOURCES; s++) if (avail[s] > queued) queued = avail[s];
+    const uint32_t total = lead + queued;
+    if (total > st_total_max) st_total_max = total;
+    float want = 1.0f + GAIN * ((float)total - (float)TARGET) / (float)TARGET;
+    want = want < MIN_RATIO ? MIN_RATIO : want > MAX_RATIO ? MAX_RATIO : want;
+    ratio += (want - ratio) * SMOOTH;
+    if (ratio - applied > 0.0002f || applied - ratio > 0.0002f) {
+        applied = ratio;
         for (int ch = 0; ch < 2; ch++) {
             AXVoiceBegin(voice[ch]);
-            AXSetVoiceSrcRatio(voice[ch], speed);  // 48 kHz in, 48 kHz out: the ratio is the speed
+            AXSetVoiceSrcRatio(voice[ch], ratio);  // 48 kHz in, 48 kHz out: the ratio is the speed
             AXVoiceEnd(voice[ch]);
         }
     }
-    speed_sum = speed_sum + speed;
-    speed_n = speed_n + 1;
-}
-
-void write_block()
-{
-    if (!playing && queued() >= START_QUEUED) start_voices();  // a stall stops the voices with the ring full
-    if (queued() + BLOCK > MAX_QUEUED) {
-        st_drops++;
-        return;
-    }
-    const uint32_t w = write_pos;
-    for (int ch = 0; ch < 2; ch++) {  // BLOCK divides RING: a block never wraps
-        memcpy(&ring[ch][w], block[ch], BLOCK * sizeof(int16_t));
-        DCFlushRange(&ring[ch][w], BLOCK * sizeof(int16_t));
-    }
-    write_pos = (w + BLOCK) & (RING - 1);
-    if (!playing && queued() >= START_QUEUED) start_voices();
+    ratio_sum = ratio_sum + ratio;
+    ratio_n = ratio_n + 1;
 }
 }  // namespace
 
 namespace audio_ax {
-void set_limits(float max_speed, uint32_t max_queued) { MAX_SPEED = max_speed, MAX_QUEUED = max_queued < RING - 256 ? max_queued : RING - 256; }
+void set_limits(float min_ratio, float max_ratio) { MIN_RATIO = min_ratio, MAX_RATIO = max_ratio; }
 
 bool init()
 {
@@ -116,6 +161,10 @@ bool init()
     memset(&init, 0, sizeof init);
     init.renderer = AX_INIT_RENDERER_48KHZ;
     AXInitWithParams(&init);
+    for (int s = 0; s < SOURCES; s++) {
+        fifo[s] = new (memalign(64, sizeof(Fifo))) Fifo;
+        if (!fifo[s]) return false;
+    }
     for (int ch = 0; ch < 2; ch++) {
         ring[ch] = (int16_t *)memalign(0x100, RING * sizeof(int16_t));
         voice[ch] = AXAcquireVoice(31, nullptr, nullptr);
@@ -159,38 +208,38 @@ void shutdown()
     }
     AXQuit();
     for (int ch = 0; ch < 2; ch++) free(ring[ch]);
+    for (int s = 0; s < SOURCES; s++) free(fifo[s]);  // (Fifo is trivially destructible)
 }
 
-void push(const int16_t *data, size_t frames)
+void push(int source, const int16_t *data, size_t frames)
 {
-    if (!ax_ready) return;
-    for (size_t i = 0; i < frames; i++) {
-        const int16_t l = data[2 * i], r = data[2 * i + 1];
-        const uint32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
-        if (al > st_peak) st_peak = al;
-        if (ar > st_peak) st_peak = ar;
-        block[0][block_fill] = l;
-        block[1][block_fill] = r;
-        if (++block_fill == BLOCK) {
-            block_fill = 0;
-            write_block();
-        }
+    if (!ax_ready || source < 0 || source >= SOURCES || !frames) return;
+    Fifo &f = *fifo[source];
+    const uint32_t w = f.w.load(std::memory_order_relaxed), free_frames = FIFO - (w - f.r.load(std::memory_order_acquire));
+    uint32_t n = (uint32_t)frames;
+    if (n > free_frames) st_drops.fetch_add(n - free_frames, std::memory_order_relaxed), n = free_frames;
+    for (uint32_t i = 0; i < n; i++) {
+        int16_t *d = &f.buf[((w + i) & (FIFO - 1)) * 2];
+        d[0] = data[2 * i], d[1] = data[2 * i + 1];
     }
+    f.w.store(w + n, std::memory_order_release);
 }
 
 int stats(char *out, int size)
 {
     if (!ax_ready) return 0;
-    const uint32_t n = speed_n;
-    const int len = snprintf(out, size, " aud q=%u qmin=%u qmax=%u underruns=%u drops=%u stalls=%u speed=%.1fpct peak=%u",
-                             (unsigned)queued(), (unsigned)(st_qmin == RING ? 0 : st_qmin), (unsigned)st_qmax,
-                             (unsigned)st_underruns, (unsigned)st_drops, (unsigned)st_stalls,
-                             n ? speed_sum / n * 100.0f : 100.0f, (unsigned)st_peak);
-    st_underruns = st_drops = st_stalls = st_qmax = 0;
-    st_qmin = RING;
+    const uint32_t n = ratio_n;
+    const int len = snprintf(out, size,
+                             " aud fifo=%u/%u lead_min=%u total_max=%u dry=%u (%u frames) overtaken=%u drops=%u ratio=%.2fpct peak=%u",
+                             (unsigned)fifo[0]->level(), (unsigned)fifo[1]->level(), (unsigned)(st_lead_min == RING ? 0 : st_lead_min),
+                             (unsigned)st_total_max, (unsigned)st_dry, (unsigned)st_dry_frames, (unsigned)st_overtaken,
+                             (unsigned)st_drops.load(), n ? ratio_sum / n * 100.0f : 100.0f, (unsigned)st_peak);
+    st_dry = st_dry_frames = st_overtaken = st_total_max = 0;
+    st_drops.store(0);
+    st_lead_min = RING;
     st_peak = 0;
-    speed_sum = 0;
-    speed_n = 0;
+    ratio_sum = 0;
+    ratio_n = 0;
     return len;
 }
 

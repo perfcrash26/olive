@@ -27,9 +27,12 @@ int apu_render_thread(int, const char **)
         buf.clear();
         g_apu_m->apu_render_frame(g_apu_ring[t % APU_RING], g_apu_m->apu_keep_output ? &buf : nullptr);
         if (!buf.empty()) {
-            OSLockMutex(&g_io);
-            if (g_mix_out.size() < 48000 * 2) g_mix_out.insert(g_mix_out.end(), buf.begin(), buf.end());
-            OSUnlockMutex(&g_io);
+            audio_ax::push(audio_ax::SRC_APU, buf.data(), buf.size() / 2);  // D1: straight to the output FIFO
+            if (g_audio_dump) {  // marker audiodump: a copy for the main thread's dump file
+                OSLockMutex(&g_io);
+                if (g_mix_out.size() < 48000 * 2) g_mix_out.insert(g_mix_out.end(), buf.begin(), buf.end());
+                OSUnlockMutex(&g_io);
+            }
         }
         g_apu_tail.store(t + 1, std::memory_order_release);
     }

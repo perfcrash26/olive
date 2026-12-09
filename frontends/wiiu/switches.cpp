@@ -176,7 +176,8 @@ void apply_device_switches(olive::Machine &m)
     if (marker("vtxprof")) gx2_renderer()->vtxprof = true, WHBLogPrint("[olive] vtxprof on (M2 data)");
     if (marker("texceil8")) gx2_renderer()->texceil8 = true, WHBLogPrint("[olive] texceil8 on (M1 ceiling, timing only)");
     if (marker("vbceil")) gx2_renderer()->vbceil = true, WHBLogPrint("[olive] vbceil on (M2 ceiling, timing only)");
-    if (marker("noaudiofast")) audio_ax::set_limits(1.005f, 4096), WHBLogPrint("[olive] noaudiofast: old audio limits");
+    if (marker("nopacerebase")) g_pace_rebase = false, WHBLogPrint("[olive] nopacerebase: catch up after slow stretches");
+    if (marker("audiowide")) audio_ax::set_limits(0.90f, 1.03f), WHBLogPrint("[olive] audiowide: playback ratio 0.90 .. 1.03");
     if (marker("audiodump")) g_audio_dump = true, WHBLogPrint("[olive] audiodump: device output to audio-ac97.raw / audio-apu.raw");
     if (marker("nortclean")) gx2_renderer()->rt_clean = false, WHBLogPrint("[olive] nortclean: clean render targets hashed / decoded as textures again");
     if (marker("nogx2cache")) gx2_renderer()->gx2_cache = false, WHBLogPrint("[olive] nogx2cache: GX2 state every draw (G3 off)");

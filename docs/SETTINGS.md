@@ -61,7 +61,8 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `trapprof` | bench | B3 data: per signal trap the submitter backlog and the parser wait (histogram), the submitter work by record type meanwhile (TRAPPROF line; instrumentation) |
 | `x87flow` | bench | H-A data: x87 run start / commit sites and the edges between them (X87EDGE / X87TRACE / X87SPILL lines; instrumentation) |
 | `x87ceil` | jit | H-A ceiling, TIMING ONLY, not exact (frames wrong): run commits before a static block exit keep only doubles, TOP and tags; the next run's entry takes them unchecked (not a default) |
-| `noaudiofast` | audio | audio out: the old limits (playback at most 0.5 % fast, 85 ms queued before dropping) instead of 3 % / 128 ms |
+| `audiowide` | audio | audio out: playback ratio range 0.90 .. 1.03 instead of 0.97 .. 1.01 (slow games: lower pitch instead of gaps) |
+| `nopacerebase` | audio | pacing: catch up after a slow stretch by running above real time (default: more than 100 ms behind is forgiven) |
 | `audiodump` | audio | debug: write the AC97 and APU output (48 kHz stereo s16) to audio-ac97.raw / audio-apu.raw in the save folder |
 | `nogx2cache` | video | GX2 draws: every state setter and the context state each draw, two map lookups per texture, palettes hashed every draw, inputs packed bit by bit (G3 / G5 off) |
 | `nortclean` | video | GX2: a linear render target written back and unchanged since is hashed / decoded as a texture again instead of bound directly (A/B) |

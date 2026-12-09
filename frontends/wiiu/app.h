@@ -76,6 +76,8 @@ extern bool g_split;
 extern volatile int g_gfx_stage;
 extern int g_gfx_core;
 extern uint64_t g_parktest_at;
+extern bool g_pace_rebase;  // marker nopacerebase
+extern uint64_t g_pace_forgiven_ms;
 extern bool g_audio_dump;  // marker audiodump (main.cpp writes the files)
 extern volatile bool g_reports_pending;
 int emu_thread(int, const char **);
