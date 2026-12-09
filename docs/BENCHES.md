@@ -18,6 +18,12 @@ Frame dropping and other "low-quality tricks" (the `pipeline` marker) never coun
 Live-fight baseline (kit mashmv1, 2026-12-08, apucap 94ed73e): mash 49.6 / 51.2 / 49.7 fps vs idle 58.6 fps from the
 same save. Core 1 is saturated in both; the guest does more work per frame in a live fight (JIT code 13.1 vs 11.2
 ms per frame, GPU wait +0.5 ms per frame).
+Kit mvc2ab2 (2026-12-08, 706b461): the audio fixes (A1 sample copy, D1 output, D2 stretcher) cost 1.9 % in live
+fights (48.9 / 48.6 vs 49.8 / 49.6 fps with noapucapture nostretch); the sampler put 17 % of core 1 in D3D's
+push-buffer wait (0x2896c0): the GPU side (submitter, core 0) limits live fights.
+**Kit mvc2tex1 (2026-12-08, f718554): texture cache in place: mash 57.6 / 57.6 fps (78.0 / 78.1 s) vs notexinplace
+49.5 / 51.9 fps (90.4 / 86.3 s) = -11 % wall**, late windows 59.5-59.8 fps; idle 58.6; mash hashes identical
+run to run to v4500 with the fix.
 
 | date | change | MvC2 | Halo |
 |---|---|---|---|
