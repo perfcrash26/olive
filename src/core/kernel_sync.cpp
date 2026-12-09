@@ -45,14 +45,28 @@ K(RtlInitializeCriticalSection)
     k.m.wr32(cs + off::CS_LockCount, 0xFFFFFFFFu);
     return 0;
 }
+static void cs_acquire(Machine &m, uint32_t cs, uint32_t ethread)
+{
+    m.wr32(cs + off::CS_LockCount, m.rd32(cs + off::CS_LockCount) + 1);
+    m.wr32(cs + off::CS_RecursionCount, m.rd32(cs + off::CS_RecursionCount) + 1);
+    m.wr32(cs + off::CS_OwningThread, ethread);
+}
+// a thread blocked in RtlEnterCriticalSection: waits on the section alone, without a timeout
+static bool cs_waiter(const Thread &t, uint32_t cs)
+{
+    return !t.terminated && !t.wait_done && t.wait == Thread::Wait::Any && t.wait_objs.size() == 1 && t.wait_objs[0] == cs &&
+           t.wake_at == UINT64_MAX;
+}
 K(RtlEnterCriticalSection)
 {
+    // contended: the thread blocks on the section (its header is an event, never signaled) until the owner leaves it
+    // and hands it over (RtlLeaveCriticalSection), as the kernel's wait on the section's event. Spinning instead kept a
+    // ready thread on the CPU, so guest time never skipped ahead while the owner waited (MvC2's DirectMusic threads:
+    // a crawl of about 1/200 speed once its sound effects run)
     uint32_t cs = k.arg(0), owner = k.m.rd32(cs + off::CS_OwningThread);
-    if (owner && owner != k.t.ethread) { k.t.cs_owner = owner; k.retry(); return 0; }
     k.t.cs_owner = 0;
-    k.m.wr32(cs + off::CS_LockCount, k.m.rd32(cs + off::CS_LockCount) + 1);
-    k.m.wr32(cs + off::CS_RecursionCount, k.m.rd32(cs + off::CS_RecursionCount) + 1);
-    k.m.wr32(cs + off::CS_OwningThread, k.t.ethread);
+    if (owner && owner != k.t.ethread) { k.block(Thread::Wait::Any, {cs}, UINT64_MAX); return 0; }
+    cs_acquire(k.m, cs, k.t.ethread);
     return 0;
 }
 K(RtlTryEnterCriticalSection)
@@ -70,7 +84,17 @@ K(RtlLeaveCriticalSection)
     if (rec) rec--;
     k.m.wr32(cs + off::CS_RecursionCount, rec);
     k.m.wr32(cs + off::CS_LockCount, k.m.rd32(cs + off::CS_LockCount) - 1);
-    if (!rec) k.m.wr32(cs + off::CS_OwningThread, 0);
+    if (rec) return 0;
+    k.m.wr32(cs + off::CS_OwningThread, 0);
+    // hand the section to a blocked thread: the highest priority, then the lowest thread id; its call completes
+    Thread *next = nullptr;
+    for (auto &t : k.m.threads)
+        if (cs_waiter(*t, cs) && (!next || t->priority > next->priority)) next = t.get();
+    if (next) {
+        cs_acquire(k.m, cs, next->ethread);
+        next->wait_done = true;
+        next->wait_status = 0;
+    }
     return 0;
 }
 
