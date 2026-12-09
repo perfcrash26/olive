@@ -27,8 +27,9 @@ constexpr uint32_t LEAD = 2880;    // frames the callback keeps written ahead of
 constexpr uint32_t LOW = 480;      // below this lead (10 ms) with nothing queued: silence is written (a gap)
 constexpr uint32_t START = 1440;   // the voices start once this much is written (30 ms)
 constexpr uint32_t FIFO = 16384;   // frames per source FIFO (341 ms), a power of two
-constexpr uint32_t TARGET = LEAD + 3072;  // total buffered (ring lead + stretcher input) the steering aims for
-constexpr uint32_t T_IN = 3072;    // D2: stretcher input the tempo control aims for (64 ms); less: slower tempo
+constexpr uint32_t T_IN = 6144;    // D2: stretcher input the tempo control aims for (128 ms; 64 ms ran dry in Halo's
+                                   // bursts at 12-20 fps); less: slower tempo
+constexpr uint32_t TARGET = LEAD + T_IN;  // total buffered (ring lead + stretcher input) the steering aims for
 float MIN_RATIO = 0.99f, MAX_RATIO = 1.01f;  // D2: the stretcher takes the rest (was 0.97 without it)
 bool stretch_on = true;            // marker nostretch: tempo stays 1 (gaps of silence when the game runs slow)
 constexpr float TSMOOTH = 0.01f;   // tempo per callback: ~0.3 s time constant

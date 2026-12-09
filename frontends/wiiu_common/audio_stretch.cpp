@@ -55,7 +55,8 @@ bool Stretch::hop(float tempo)
     int r = (int)((1.0f - tempo) * 1024.0f) & ~1;
     if (r > MAXR) r = MAXR;
     const int a = (int)apos_;
-    if (a + r + N > in_n_) return false;
+    if (a + N > in_n_) return false;
+    if (a + r + N > in_n_) r = (in_n_ - a - N) & ~1;  // short input: a narrower search rather than a gap
     if (prev_ >= 0 && prev_ + HS + N / 2 > in_n_) return false;
     int best = a;
     if (r > 0 && prev_ >= 0) {  // where the grain best continues the previous one (mono, every 4th frame)
