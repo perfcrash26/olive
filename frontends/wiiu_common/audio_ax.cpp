@@ -31,6 +31,12 @@ constexpr uint32_t T_IN = 6144;    // D2: stretcher input the tempo control aims
                                    // bursts at 12-20 fps); less: slower tempo
 constexpr uint32_t TARGET = LEAD + T_IN;  // total buffered (ring lead + stretcher input) the steering aims for
 float MIN_RATIO = 0.99f, MAX_RATIO = 1.01f;  // D2: the stretcher takes the rest (was 0.97 without it)
+constexpr uint32_t FADE = 128;     // frames of fade out before a gap and fade in after it (2.7 ms): no click
+constexpr int RESUME = 3072;       // after a gap, output resumes once the stretcher holds this much (64 ms): one clean
+                                   // pause instead of a crackle of 3 ms gaps while the game trickles in during loads
+bool refill = false;               // in a gap: silence until the stretcher holds RESUME frames
+uint32_t fade_in = 0;              // frames of the fade in still to apply
+volatile uint32_t st_gaps;
 bool stretch_on = true;            // marker nostretch: tempo stays 1 (gaps of silence when the game runs slow)
 constexpr float TSMOOTH = 0.01f;   // tempo per callback: ~0.3 s time constant
 audio_stretch::Stretch *stretch;
@@ -132,13 +138,19 @@ void frame_callback()
         tempo += (want - tempo) * TSMOOTH;
         if (tempo > 0.9995f && want == 1.0f) tempo = 1.0f;  // exactly the input when not stretching
     }
-    // refill the voices' ring to LEAD from the stretcher
-    while (lead < LEAD) {
+    // refill the voices' ring to LEAD from the stretcher (after a gap only once it holds RESUME frames)
+    if (refill && level >= RESUME) refill = false, fade_in = FADE;
+    while (!refill && lead < LEAD) {
         const uint32_t want = LEAD - lead < 512 ? LEAD - lead : 512, w0 = write_pos;
         const int got = stretch->produce(outbuf, (int)want, tempo);
         if (got <= 0) break;
         for (int i = 0; i < got; i++) {
-            const int16_t l = outbuf[i * 2], r = outbuf[i * 2 + 1];
+            int16_t l = outbuf[i * 2], r = outbuf[i * 2 + 1];
+            if (fade_in) {
+                const int g = (int)(FADE - fade_in);
+                l = (int16_t)(l * g / (int)FADE), r = (int16_t)(r * g / (int)FADE);
+                fade_in--;
+            }
             const uint32_t al = l < 0 ? -l : l, ar = r < 0 ? -r : r;
             if (al > st_peak) st_peak = al;
             if (ar > st_peak) st_peak = ar;
@@ -152,6 +164,17 @@ void frame_callback()
     }
     // nothing left and the voices about to run out: silence keeps them ahead (a gap, but no stop / restart click)
     if (playing && lead < LOW) {
+        if (!refill) {  // a new gap: fade out the frames still ahead of playback, then wait for RESUME frames
+            const uint32_t k = lead < FADE ? lead : FADE, from = (write_pos - k) & (RING - 1);
+            for (uint32_t i = 0; i < k; i++) {
+                const int g = (int)(k - 1 - i);
+                int16_t &l = ring[0][(from + i) & (RING - 1)], &r = ring[1][(from + i) & (RING - 1)];
+                l = (int16_t)(l * g / (int)k), r = (int16_t)(r * g / (int)k);
+            }
+            if (k) flush_ring(from, k);
+            refill = true, fade_in = 0;
+            st_gaps++;
+        }
         const uint32_t n = LOW - lead, w0 = write_pos;
         for (uint32_t i = 0; i < n; i++) ring[0][(w0 + i) & (RING - 1)] = ring[1][(w0 + i) & (RING - 1)] = 0;
         flush_ring(w0, n);
@@ -269,11 +292,11 @@ int stats(char *out, int size)
     if (!ax_ready) return 0;
     const uint32_t n = ratio_n;
     const int len = snprintf(out, size,
-                             " aud in=%u fifo=%u/%u lead_min=%u total_max=%u dry=%u (%u frames) overtaken=%u drops=%u ratio=%.2fpct tempo=%.1fpct peak=%u",
+                             " aud in=%u fifo=%u/%u lead_min=%u total_max=%u dry=%u (%u frames, %u gaps) overtaken=%u drops=%u ratio=%.2fpct tempo=%.1fpct peak=%u",
                              (unsigned)stretch->level(), (unsigned)fifo[0]->level(), (unsigned)fifo[1]->level(), (unsigned)(st_lead_min == RING ? 0 : st_lead_min),
-                             (unsigned)st_total_max, (unsigned)st_dry, (unsigned)st_dry_frames, (unsigned)st_overtaken,
+                             (unsigned)st_total_max, (unsigned)st_dry, (unsigned)st_dry_frames, (unsigned)st_gaps, (unsigned)st_overtaken,
                              (unsigned)st_drops.load(), n ? ratio_sum / n * 100.0f : 100.0f, n ? tempo_sum / n * 100.0f : 100.0f, (unsigned)st_peak);
-    st_dry = st_dry_frames = st_overtaken = st_total_max = 0;
+    st_dry = st_dry_frames = st_gaps = st_overtaken = st_total_max = 0;
     st_drops.store(0);
     st_lead_min = RING;
     st_peak = 0;
