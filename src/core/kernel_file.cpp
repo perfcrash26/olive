@@ -1,5 +1,6 @@
 // Kernel HLE: file I/O (core/vfs.h maps devices to host folders), raw partitions, directory objects
 #include "core/kernel_internal.h"
+#include "common/prof.h"
 
 namespace olive {
 namespace kern {
@@ -16,9 +17,9 @@ void iosb(Machine &m, uint32_t p, uint32_t status, uint32_t info)
 // a read-only (disc) path: a 0-byte file without an extension is an empty folder. Some disc extractors write a
 // disc's empty folders as 0-byte files (MvC2's Media\Sounds: DirectMusic's SetSearchDirectory failed there and the
 // game ran without its sound-effects engine); a real disc file without extension or data is not plausible
-static HostStat disc_stat(const std::string &host, bool ro)
+static HostStat disc_stat(const Vfs &v, const std::string &host, bool ro)
 {
-    HostStat st = Vfs::stat(host);
+    HostStat st = ro ? v.stat_ro(host) : Vfs::stat(host);  // the disc's metadata is cached (Vfs::ro_cache)
     if (!ro || !st.exists || st.dir || st.size) return st;
     const size_t slash = host.find_last_of('/');
     if (host.find('.', slash == std::string::npos ? 0 : slash + 1) != std::string::npos) return st;
@@ -26,17 +27,18 @@ static HostStat disc_stat(const std::string &host, bool ro)
     return st;
 }
 // an open file: fstat, because a path stat can report a stale size while the file is open (Cemu)
-HostStat file_stat(const OpenFile &f)
+HostStat file_stat(const Vfs &v, const OpenFile &f)
 {
-    HostStat st = disc_stat(f.host_path, f.read_only);
+    HostStat st = disc_stat(v, f.host_path, f.read_only);
     struct stat s;
-    if (f.fd >= 0 && ::fstat(f.fd, &s) == 0) st.size = (uint64_t)s.st_size;
+    if (!(f.read_only && v.ro_cache) && f.fd >= 0 && ::fstat(f.fd, &s) == 0) st.size = (uint64_t)s.st_size;
     return st;
 }
 OpenFile *file_of(Machine &m, uint32_t handle)
 {
     uint32_t obj = m.handle_object(handle);
     if (!obj || m.rd32(obj) != FILE_MAGIC) return nullptr;
+    if (!m.pending_reads.empty()) m.io_complete(0, m.rd32(obj + 8));  // a file with reads in flight: those complete first
     auto it = m.vfs.files.find(m.rd32(obj + 8));
     return it == m.vfs.files.end() ? nullptr : &it->second;
 }
@@ -88,6 +90,7 @@ uint32_t new_file_object(Call &k, OpenFile &&f)
 }
 void close_file(Machine &m, uint32_t id)
 {
+    if (!m.pending_reads.empty()) m.io_complete(0, id);
     auto it = m.vfs.files.find(id);
     if (it == m.vfs.files.end()) return;
     OpenFile &f = it->second;
@@ -174,8 +177,8 @@ uint32_t create_file(Call &k, uint32_t handle_out, uint32_t oa, uint32_t io, uin
         iosb(m, io, STATUS_OBJECT_PATH_NOT_FOUND, 0);
         return STATUS_OBJECT_PATH_NOT_FOUND;
     }
-    HostStat st = disc_stat(host, ro);
-    if (st.dir && ro && !Vfs::stat(host).dir) m.logf("[io] %s: a 0-byte file on the disc, opened as an empty folder", nt.c_str());
+    HostStat st = disc_stat(m.vfs, host, ro);
+    if (st.dir && ro && !m.vfs.stat_ro(host).dir) m.logf("[io] %s: a 0-byte file on the disc, opened as an empty folder", nt.c_str());
     uint32_t info = FILE_OPENED;
     auto fail = [&](uint32_t s) {
         if (m.trace_io) m.logf("[io] open %s -> %s: status %08x", nt.c_str(), host.c_str(), s);
@@ -197,7 +200,7 @@ uint32_t create_file(Call &k, uint32_t handle_out, uint32_t oa, uint32_t io, uin
         }
     } else {
         if (disp == FILE_OPEN || disp == FILE_OVERWRITE) {
-            return fail(Vfs::stat(parent_of(host)).dir ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_PATH_NOT_FOUND);
+            return fail((ro ? m.vfs.stat_ro(parent_of(host)) : Vfs::stat(parent_of(host))).dir ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_PATH_NOT_FOUND);
         }
         if (!Vfs::stat(parent_of(host)).dir) return fail(STATUS_OBJECT_PATH_NOT_FOUND);
         if (ro) return fail(STATUS_MEDIA_WRITE_PROTECTED);
@@ -218,6 +221,7 @@ uint32_t create_file(Call &k, uint32_t handle_out, uint32_t oa, uint32_t io, uin
     f.dir = st.dir;
     f.read_only = ro;
     f.delete_on_close = (opts & FILE_DELETE_ON_CLOSE) != 0;
+    f.sync_io = (opts & 0x30) != 0;  // FILE_SYNCHRONOUS_IO_ALERT / _NONALERT
     if (!f.dir) {
         if (m.vfs.fd(f) < 0) return fail(STATUS_ACCESS_DENIED);
     }
@@ -345,6 +349,40 @@ K(NtReadFile)
     static constexpr uint32_t RA = 128 * 1024;
     const std::string droot = k.m.vfs.root + "/cdrom0/";
     const bool disc = f->host_path.compare(0, droot.size(), droot) == 0;  // D: (read-only)
+    if (disc && len && k.m.async_reads) {  // marker asyncread: a read that needs the host completes later
+        const bool small = len < RA / 2;
+        if (!small || f->pos < f->ra_pos || f->pos + len > f->ra_pos + f->ra_len) {
+            Machine &m = k.m;
+            Machine::PendingRead p;
+            const uint32_t obj = m.handle_object(k.arg(0));
+            p.file_id = m.rd32(obj + 8), p.obj = obj, p.t = &k.t, p.sync = f->sync_io, p.ra = small, p.pos = f->pos;
+            p.buf = k.arg(5), p.len = len, p.iosb = k.arg(4), p.event = k.arg(1) ? m.handle_object(k.arg(1)) : 0;
+            p.apc = k.arg(2), p.apc_ctx = k.arg(3);
+            auto job = std::make_shared<Machine::HostRead>();
+            job->path = f->host_path, job->pos = f->pos, job->len = small ? RA : len;
+            p.due = m.time_100ns() + 10000 + (uint64_t)job->len * 5 / 8;  // the drive model: 1 ms + 16 MB/s
+            p.job = job;
+            m.file_host_reads++, m.io_async_reads++;
+            if (m.io_submit) m.io_submit(job);
+            else {  // no worker (host tools, the suite): read now, complete at the same virtual time
+                job->data.resize(job->len);
+                ssize_t got = ::lseek(fd, (off_t)job->pos, SEEK_SET) >= 0 ? ::read(fd, job->data.data(), job->len) : -1;
+                job->got = (int32_t)got;
+                job->done.store(true, std::memory_order_release);
+            }
+            if (m.trace_io) m.logf("[io] read %s at %llu len %u async (due +%llu us, %s) vblank %llu", f->nt_path.c_str(), (unsigned long long)f->pos, len,
+                                   (unsigned long long)((p.due - m.time_100ns()) / 10), p.sync ? "thread waits" : "pending", (unsigned long long)m.vblanks);
+            m.pending_reads.push_back(std::move(p));
+            if (k.arg(1)) set_signal(m, m.handle_object(k.arg(1)), 0);  // the event and the file signal at completion
+            set_signal(m, obj, 0);
+            iosb(m, k.arg(4), STATUS_PENDING, 0);
+            if (f->sync_io) {  // the calling thread waits; io_complete gives it the status
+                k.block(Thread::Wait::Delay, {}, m.pending_reads.back().due);
+                return 0;
+            }
+            return STATUS_PENDING;
+        }
+    }
     if (disc && len && len < RA / 2) {  // a small read of the disc: through the read-ahead window
         if (f->pos < f->ra_pos || f->pos + len > f->ra_pos + f->ra_len) {
             f->ra.resize(RA);
@@ -364,6 +402,7 @@ K(NtReadFile)
         guest_write(k.m, k.arg(5), buf.data(), (uint32_t)n);
     }
     k.m.file_read_bytes += (uint64_t)n;
+    if (k.m.trace_io) k.m.logf("[io] read %s at %llu len %u got %d vblank %llu", f->nt_path.c_str(), (unsigned long long)f->pos, len, (int)n, (unsigned long long)k.m.vblanks);
     f->pos += (uint64_t)n;
     uint32_t st = (n == 0 && len) ? STATUS_END_OF_FILE : STATUS_SUCCESS;
     iosb(k.m, k.arg(4), st, (uint32_t)n);
@@ -477,7 +516,7 @@ K(NtQueryInformationFile)
     if (!f) return STATUS_INVALID_HANDLE;
     Machine &m = k.m;
     uint32_t p = k.arg(2), len = k.arg(3), cls = k.arg(4);
-    HostStat st = file_stat(*f);
+    HostStat st = file_stat(k.m.vfs, *f);
     uint32_t need;
     switch (cls) {
     case 4: need = 40; break;   // FileBasicInformation
@@ -597,7 +636,8 @@ K(NtQueryDirectoryFile)
     }
     if (first || (k.arg(9) & 0xFF)) {
         std::vector<std::string> names;
-        Vfs::list(f->host_path, names);
+        if (f->read_only) m.vfs.list_ro(f->host_path, names);
+        else Vfs::list(f->host_path, names);
         f->entries.clear();
         for (auto &n : names)
             if (wildcard_match(f->mask.c_str(), n.c_str())) f->entries.push_back(n);
@@ -620,7 +660,7 @@ K(NtQueryDirectoryFile)
     }
     if (len < name_at) { iosb(m, io, STATUS_BUFFER_TOO_SMALL, 0); return STATUS_BUFFER_TOO_SMALL; }
     const std::string &n = f->entries[f->next];
-    HostStat st = disc_stat(f->host_path + "/" + n, f->read_only);
+    HostStat st = disc_stat(m.vfs, f->host_path + "/" + n, f->read_only);
     m.zero(p, name_at);
     m.wr32(p + 4, (uint32_t)f->next);
     if (cls == 12) m.wr32(p + 8, (uint32_t)n.size());
@@ -643,8 +683,9 @@ K(NtQueryFullAttributesFile)
     std::string nt = oa_path(k.m, k.arg(0)), host;
     bool ro;
     if (!k.m.vfs.map(nt, host, ro)) return STATUS_OBJECT_PATH_NOT_FOUND;
-    HostStat st = disc_stat(host, ro);
-    if (!st.exists) return Vfs::stat(parent_of(host)).dir ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_PATH_NOT_FOUND;
+    HostStat st = disc_stat(k.m.vfs, host, ro);
+    if (k.m.trace_io) k.m.logf("[io] attr %s exists %d vblank %llu", nt.c_str(), st.exists, (unsigned long long)k.m.vblanks);
+    if (!st.exists) return (ro ? k.m.vfs.stat_ro(parent_of(host)) : Vfs::stat(parent_of(host))).dir ? STATUS_OBJECT_NAME_NOT_FOUND : STATUS_OBJECT_PATH_NOT_FOUND;
     write_net_open(k.m, k.arg(1), st, ro);
     return STATUS_SUCCESS;
 }
@@ -813,5 +854,55 @@ std::string Machine::host_path_of(const std::string &guest)
     std::string host;
     bool ro = false;
     return vfs.map(kern::follow_links(*this, p), host, ro) ? host : std::string();
+}
+}  // namespace olive
+
+namespace olive {
+// asynchronous disc reads (marker asyncread): the guest-visible end of a read, at its due time or when the guest
+// touches the file again (the reads of a file complete in order)
+void Machine::io_complete(uint64_t upto, uint32_t file_id)
+{
+    using namespace kern;
+    for (size_t i = 0; i < pending_reads.size();) {
+        if (pending_reads[i].due > upto && pending_reads[i].file_id != file_id) { i++; continue; }
+        PendingRead p = std::move(pending_reads[i]);
+        pending_reads.erase(pending_reads.begin() + (ptrdiff_t)i);
+        HostRead &j = *p.job;
+        if (!j.done.load(std::memory_order_acquire)) {  // the worker is still reading: this thread waits
+            uint64_t (*const clk)() = prof::on(gpu.prof_clock);
+            const uint64_t t0 = clk ? clk() : 0;
+            while (!j.done.load(std::memory_order_acquire))
+                if (io_wait) io_wait();
+            if (clk) io_wait_ticks += clk() - t0;
+            io_waits++;
+        }
+        const uint32_t got = j.got > 0 ? (uint32_t)j.got : 0;
+        auto it = vfs.files.find(p.file_id);
+        uint32_t n = 0;
+        if (p.ra) {  // the read-ahead window, then the request from it
+            if (it != vfs.files.end()) {
+                OpenFile &f = it->second;
+                f.ra = std::move(j.data);
+                f.ra_pos = p.pos, f.ra_len = got;
+            }
+            n = std::min(p.len, got);
+            if (n) {
+                const std::vector<uint8_t> &src = it != vfs.files.end() ? it->second.ra : j.data;
+                guest_write(*this, p.buf, src.data(), n);
+            }
+        } else {
+            n = std::min(p.len, got);
+            if (n) guest_write(*this, p.buf, j.data.data(), n);
+        }
+        file_read_bytes += n;
+        if (it != vfs.files.end()) it->second.pos = p.pos + n;
+        const uint32_t st = (n == 0 && p.len) ? STATUS_END_OF_FILE : STATUS_SUCCESS;
+        iosb(*this, p.iosb, st, n);
+        if (p.event) set_signal(*this, p.event, 1);
+        set_signal(*this, p.obj, 1);
+        if (p.apc && p.t && !p.t->terminated) p.t->user_apcs.push_back({p.apc, p.apc_ctx, p.iosb});
+        if (p.sync && p.t && p.t->wait == Thread::Wait::Delay) p.t->wait_done = true, p.t->wait_status = st;
+        if (trace_io) logf("[io] read done %u bytes (status %08x) vblank %llu", n, st, (unsigned long long)vblanks);
+    }
 }
 }  // namespace olive

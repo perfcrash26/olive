@@ -163,6 +163,9 @@ int main(int argc, char **argv)
     else if (texstat || modestat) m.gpu.hw = &null_hw;
     m.gpu.method_hist = getenv("OLIVE_METHODHIST") != nullptr;  // per-method call counts, printed at the end
     m.trace_io = getenv("OLIVE_TRACE_IO") != nullptr;  // log every file open
+    m.async_reads = getenv("OLIVE_ASYNCREAD") != nullptr;  // marker asyncread's guest timing, reads done at once
+    if (getenv("OLIVE_IOSTAT") && !m.gpu.prof_clock)  // the kernel-call counters need a profiling clock
+        m.gpu.prof_clock = [] { return (uint64_t)std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); };
     m.vfs.root = fs_root;
     uint64_t next_shot = every;
     static FILE *wav = nullptr;
@@ -188,6 +191,24 @@ int main(int argc, char **argv)
     if (shot_at || every || !presses.empty() || wav)
         m.on_vblank = [&](olive::Machine &mm) {
             wav_drain(mm);
+            // OLIVE_IOSTAT=N: every N vblanks, the guest instructions executed (idle time skipped excluded) and the
+            // file calls in the window (transition load analysis)
+            static const uint64_t iostat = getenv("OLIVE_IOSTAT") ? strtoull(getenv("OLIVE_IOSTAT"), 0, 0) : 0;
+            if (iostat && mm.vblanks % iostat == 0) {
+                static uint64_t pex, pins, pr, pb;
+                static uint32_t pc[olive::MAX_ORDINAL];
+                uint64_t ex = 0;
+                for (auto &t : mm.threads) ex += t->executed;
+                char cb[200];
+                int k = 0;
+                static const uint32_t ords[] = {190, 202, 210, 211, 219, 236, 207, 187};  // create open attr qinfo read setinfo dir close
+                for (uint32_t o : ords) k += snprintf(cb + k, sizeof cb - k, " %u:%u", o, mm.kcall_ord_calls[o] - pc[o]);
+                printf("[iostat] vblank %llu executed %llu M time %llu M | reads %llu %llu KB |%s\n", (unsigned long long)mm.vblanks,
+                       (unsigned long long)((ex - pex) / 1000000), (unsigned long long)((mm.instructions - pins) / 1000000),
+                       (unsigned long long)(mm.file_reads - pr), (unsigned long long)((mm.file_read_bytes - pb) >> 10), cb);
+                pex = ex, pins = mm.instructions, pr = mm.file_reads, pb = mm.file_read_bytes;
+                memcpy(pc, mm.kcall_ord_calls, sizeof pc);
+            }
             olive::GuestPad pad;
             for (auto &p : presses)
                 if (mm.vblanks >= p.at && mm.vblanks < p.at + p.len) {
@@ -340,7 +361,10 @@ int main(int argc, char **argv)
     if (getenv("OLIVE_PROFILE")) {
         // sample every thread's eip each million instructions; print the hottest addresses and each thread's state
         std::map<uint32_t, uint64_t> hits;
-        for (uint64_t at = base + 1000000; at <= end && !m.stopped; at += 1000000) {
+        // OLIVE_PROFILE_STEP: instructions between samples (default 1000000); OLIVE_PROFILE_TOP: addresses listed (20)
+        const uint64_t step = getenv("OLIVE_PROFILE_STEP") ? strtoull(getenv("OLIVE_PROFILE_STEP"), 0, 0) : 1000000;
+        const size_t top = getenv("OLIVE_PROFILE_TOP") ? strtoull(getenv("OLIVE_PROFILE_TOP"), 0, 0) : 20;
+        for (uint64_t at = base + step; at <= end && !m.stopped; at += step) {
             m.run_until(at);
             if (m.vblanks < (uint64_t)atoll(getenv("OLIVE_PROFILE"))) continue;  // OLIVE_PROFILE=N: from vblank N on
             for (auto &t : m.threads)
@@ -349,7 +373,7 @@ int main(int argc, char **argv)
         std::vector<std::pair<uint64_t, uint32_t>> v;
         for (auto &h : hits) if (h.second) v.push_back({h.second, h.first});
         std::sort(v.rbegin(), v.rend());
-        for (size_t i = 0; i < v.size() && i < 20; i++) printf("[profile] %08x %llu\n", v[i].second, (unsigned long long)v[i].first);
+        for (size_t i = 0; i < v.size() && i < top; i++) printf("[profile] %08x %llu\n", v[i].second, (unsigned long long)v[i].first);
         {
             uint32_t fb;
             unsigned w, h, pitch, bpp;

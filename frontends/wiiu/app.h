@@ -186,3 +186,5 @@ int gpu_thread(int, const char **);
 // ---- threads.cpp
 int spinner_thread(int core, const char **);
 int watchdog_thread(int, const char **);
+void io_worker_start(olive::Machine &m);  // marker asyncread: the host reads of asynchronous disc reads (core 2)
+void io_worker_stop();

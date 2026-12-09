@@ -93,6 +93,7 @@ K(RtlNtStatusToDosError)
     case 0xC00000BA: return 5;    // FILE_IS_A_DIRECTORY
     case 0xC0000103: return 267;  // NOT_A_DIRECTORY -> ERROR_DIRECTORY
     case 0xC0000011: return 38;   // END_OF_FILE -> HANDLE_EOF
+    case 0x103: return 997;       // PENDING -> IO_PENDING (marker asyncread: an asynchronous read in flight)
     case 0x80000006: return 18;   // NO_MORE_FILES
     case 0xC000000F: return 2;    // NO_SUCH_FILE
     case 0xC00000A2: return 19;   // MEDIA_WRITE_PROTECTED -> WRITE_PROTECT

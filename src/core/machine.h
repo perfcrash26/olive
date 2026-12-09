@@ -2,6 +2,7 @@
 #pragma once
 #include <stdint.h>
 
+#include <atomic>
 #include <deque>
 #include <map>
 #include <memory>
@@ -231,6 +232,33 @@ public:
     std::map<uint32_t, Timer> timers;
     uint64_t next_timer() const;  // earliest due time (UINT64_MAX if none)
     void fire_timers();           // signal expired timers, queue their DPCs, re-arm periodic ones
+    // Asynchronous disc reads (marker asyncread). A disc read that needs the host file system goes to a host worker
+    // (io_submit; none: read at once on this thread) and completes for the guest at a virtual time from a drive
+    // model (1 ms + 16 MB/s), so guest-visible results do not depend on host speed. Meanwhile the guest runs: an
+    // asynchronous handle gets STATUS_PENDING (the game waits on its event or polls the status block), a synchronous
+    // one blocks only the calling thread. At the due time the emulator waits for the worker if it is still reading.
+    struct HostRead {
+        std::string path;
+        uint64_t pos = 0;
+        uint32_t len = 0;
+        std::vector<uint8_t> data;
+        int32_t got = -1;
+        std::atomic<bool> done{false};
+    };
+    struct PendingRead {
+        uint64_t due = 0, pos = 0;
+        uint32_t file_id = 0, obj = 0, buf = 0, len = 0, iosb = 0, event = 0, apc = 0, apc_ctx = 0;
+        Thread *t = nullptr;
+        bool sync = false, ra = false;  // ra: a fill of the file's read-ahead window, then len bytes from it
+        std::shared_ptr<HostRead> job;
+    };
+    bool async_reads = false;
+    std::vector<PendingRead> pending_reads;
+    std::function<void(std::shared_ptr<HostRead>)> io_submit;  // the frontend's worker; empty: read at once
+    void (*io_wait)() = nullptr;                                // called while waiting for the worker
+    uint64_t io_async_reads = 0, io_wait_ticks = 0, io_waits = 0;  // statistics (io_wait_ticks: prof_clock)
+    // complete the pending reads due by upto (in issue order), and every one of file_id (0: none) at once
+    void io_complete(uint64_t upto, uint32_t file_id = 0);
     // I/O manager: IRPs waiting for a device's StartIo (IoStartPacket while it is busy)
     std::map<uint32_t, std::deque<uint32_t>> io_queues;
     std::vector<uint8_t> hdd_part0;  // raw \Device\Harddisk0\Partition0 (partition table, config sectors), 512 KB

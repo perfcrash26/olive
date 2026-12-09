@@ -64,6 +64,8 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `nostretch` | audio | audio out: no time stretcher (a game below full speed plays with gaps of silence; default: slower, same pitch) |
 | `audiowide` | audio | audio out: playback ratio range 0.90 .. 1.03 instead of 0.97 .. 1.01 (slow games: lower pitch instead of gaps) |
 | `nopacerebase` | audio | pacing: catch up after any stall by running above real time (default: more than 1 s behind is forgiven) |
+| `nodisccache` | core | file I/O: every disc path lookup goes to the SD card (default: the read-only disc's stat results and folder listings are cached) |
+| `asyncread` | core | file I/O: disc reads that need the SD card run on a core-2 worker and complete for the guest later (drive model 1 ms + 16 MB/s; the guest keeps running). Changes guest timing (not a default) |
 | `audiodump` | audio | debug: write the AC97 and APU output (48 kHz stereo s16) to audio-ac97.raw / audio-apu.raw in the save folder |
 | `nogx2cache` | video | GX2 draws: every state setter and the context state each draw, two map lookups per texture, palettes hashed every draw, inputs packed bit by bit (G3 / G5 off) |
 | `nortclean` | video | GX2: a linear render target written back and unchanged since is hashed / decoded as a texture again instead of bound directly (A/B) |
@@ -167,6 +169,8 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `OLIVE_AC97STA` | host | 0: AC97 GLOB_STA without the channel interrupt bits (host A/B of marker noac97sta; tools/gate.sh passes it) |
 | `OLIVE_WAITFAST` | host | 0: every wait ends the slice (host A/B of marker nowaitfast; tools/gate.sh passes it) |
 | `OLIVE_NULLHW` | host | olive_run: a null hardware renderer (GPU front end without drawing) |
+| `OLIVE_IOSTAT` | host | olive_run: every N vblanks the guest instructions executed and the file calls (IOSTAT lines) |
+| `OLIVE_ASYNCREAD` | host | olive_run: asynchronous disc reads (marker asyncread) without a worker: same guest-visible timing |
 | `OLIVE_XBE_REMAP` | core | force (1) or forbid (0) the XBE remap |
 | `OLIVE_MXCSR` | cpu | initial MXCSR (tests) |
 | `OLIVE_WATCH` | host | olive_run: watch a guest address range |
@@ -216,6 +220,8 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `OLIVE_JIT_FOLLOWALL` | jit | 1 (tests, with OLIVE_JIT_CMPFOLLOW 2 / 3): follow every jcc, not only the compare idiom's |
 | `OLIVE_JIT_CMPPROBE` | jit | H1: probed executions of a compare-idiom jcc before its direction is decided (default 32; tests: 1) |
 | `OLIVE_PROFILE` | host | olive_run: profile counters |
+| `OLIVE_PROFILE_STEP` | host | olive_run: guest instructions between OLIVE_PROFILE samples (default 1000000) |
+| `OLIVE_PROFILE_TOP` | host | olive_run: addresses OLIVE_PROFILE lists (default 20) |
 | `OLIVE_METHODHIST` | video | per-method counters (host tools) |
 | `OLIVE_MODESTAT` | video | render mode statistics |
 | `OLIVE_TEXSTAT` | video | texture statistics |

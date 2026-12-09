@@ -284,6 +284,7 @@ template <class A> void Machine::state(A &a)
 
 bool Machine::save_state(const char *path, std::string &err)
 {
+    io_complete(UINT64_MAX);  // asynchronous reads in flight end now (a state holds none)
     gpu.quiesce();  // threaded GPU: nothing queued (it stays idle: only this thread gives it work)
     gpu.flush_vertex_batch();  // queued batch vertices into prim_ (saved)
     gpu.backend_sync();  // GPU-rendered pixels into guest RAM first
@@ -306,6 +307,7 @@ bool Machine::save_state(const char *path, std::string &err)
 
 bool Machine::load_state(const char *path, std::string &err)
 {
+    pending_reads.clear();
     FILE *f = fopen(path, "rb");
     if (!f) { err = std::string("cannot open ") + path; return false; }
     StateArchive a;

@@ -118,6 +118,7 @@ constexpr uint32_t STATUS_OBJECT_NAME_NOT_FOUND = 0xC0000034, STATUS_OBJECT_NAME
 constexpr uint32_t SYMLINK_MAGIC = 0x4C4D5953;  // 'SYML' object header for symbolic-link handles
 // Structure offsets measured with nxdk (tests/xbe/offsets): IO_STATUS_BLOCK {Status, Information},
 // OBJECT_ATTRIBUTES {RootDirectory, ObjectName*, Attributes}, FILE_DIRECTORY_INFORMATION name at 64 (8-bit chars).
+constexpr uint32_t STATUS_PENDING = 0x103;
 constexpr uint32_t STATUS_END_OF_FILE = 0xC0000011, STATUS_NO_MORE_FILES = 0x80000006, STATUS_NO_SUCH_FILE = 0xC000000F,
                    STATUS_OBJECT_PATH_NOT_FOUND = 0xC000003A, STATUS_FILE_IS_A_DIRECTORY = 0xC00000BA,
                    STATUS_NOT_A_DIRECTORY = 0xC0000103, STATUS_ACCESS_DENIED = 0xC0000022,

@@ -417,6 +417,12 @@ void stats_report(olive::Machine &m, PerfState &ps)
                 static uint64_t pkf;
                 kk += snprintf(kb + kk, sizeof kb - kk, " | fast %llu", (unsigned long long)(m.jit ? m.jit->stats.kcalls_fast - pkf : 0));
                 if (m.jit) pkf = m.jit->stats.kcalls_fast;
+                if (m.async_reads) {  // marker asyncread: reads that completed later, and the emulator's waits for the worker
+                    static uint64_t par, pwt, pw;
+                    kk += snprintf(kb + kk, sizeof kb - kk, " | async %llu, waited %llu ms (%llu)", (unsigned long long)(m.io_async_reads - par),
+                                   (unsigned long long)OSTicksToMilliseconds(m.io_wait_ticks - pwt), (unsigned long long)(m.io_waits - pw));
+                    par = m.io_async_reads, pwt = m.io_wait_ticks, pw = m.io_waits;
+                }
                 if (!top.empty()) WHBLogPrintf("%s", kb);
                 memcpy(pot, m.kcall_ord_ticks, sizeof pot);
                 memcpy(poc, m.kcall_ord_calls, sizeof poc);

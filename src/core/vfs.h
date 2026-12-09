@@ -23,6 +23,7 @@ struct OpenFile {
     int fd = -1;            // host descriptor, opened on demand (Vfs::fd); -1 while closed
     uint64_t last_use = 0;  // for closing the least recently used descriptor
     bool dir = false, read_only = false, delete_on_close = false;
+    bool sync_io = true;  // opened for synchronous I/O (FILE_SYNCHRONOUS_IO_*; not in save states: true is safe)
     uint64_t pos = 0;
     // read-ahead for the disc's files (read-only): small reads served from one buffered window (each host read
     // is a trip through the Wii U's file system process)
@@ -49,6 +50,13 @@ public:
     bool map(const std::string &nt_path, std::string &host, bool &read_only) const;
 
     static HostStat stat(const std::string &p);
+    // Read-only (disc) metadata cache (marker nodisccache: off). The disc never changes, so stat results and
+    // directory listings under a read-only device are kept: each lookup on the Wii U's SD card is a trip through the
+    // file system process (~1 ms), and games probe the same disc paths again and again (MvC2: Media\Sounds ~150 times
+    // a load, its shaders at boot). The device folders are made once per Vfs (map() made them on every lookup).
+    bool ro_cache = true;
+    HostStat stat_ro(const std::string &p) const;                             // stat, cached when ro_cache
+    bool list_ro(const std::string &dir, std::vector<std::string> &names) const;  // list, cached when ro_cache
     static bool list(const std::string &dir, std::vector<std::string> &names);  // sorted, without . and ..
     static bool mkdirs(const std::string &p);
     static bool remove_tree(const std::string &p);
@@ -70,6 +78,11 @@ public:
     int fd(OpenFile &f);       // open (read-write unless read-only, else read-only) if closed; -1 on failure
     void release(OpenFile &f); // close the host descriptor (the file stays open for the guest)
     uint64_t use_clock = 0;
+
+private:
+    mutable std::map<std::string, HostStat> ro_stat_;
+    mutable std::map<std::string, std::vector<std::string>> ro_list_;
+    mutable std::map<std::string, bool> made_;  // device folders already made
 };
 
 // FATX-style wildcard match (case-insensitive, * and ?; "*.*" matches every name)

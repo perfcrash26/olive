@@ -59,16 +59,18 @@ bool Vfs::map(const std::string &nt, std::string &host, bool &read_only) const
         dev = "/cdrom0";
         rest = nt.substr(14);
         read_only = true;
-        mkdirs(root + dev);
     } else if (starts("\\device\\harddisk0\\partition") && l.size() > 27 && isdigit((unsigned char)l[27])) {
         dev = std::string("/hdd0/p") + l[27];
         rest = nt.substr(28);
         read_only = false;
-        mkdirs(root + dev);
     } else {
         return false;
     }
     if (!rest.empty() && rest[0] != '\\') return false;  // e.g. \Device\CdRom01
+    {
+        bool &made = made_[root + dev];  // once per device (a stat each lookup on the SD card otherwise)
+        if (!made || !ro_cache) mkdirs(root + dev), made = true;
+    }
     // NT separators -> '/', drop empty and "." components, resolve ".."
     std::vector<std::string> parts;
     size_t i = 0;
@@ -85,9 +87,9 @@ bool Vfs::map(const std::string &nt, std::string &host, bool &read_only) const
     std::string p = root + dev;
     for (auto &c : parts) {
         std::string next = p + "/" + c;
-        if (!stat(next).exists) {  // case-insensitive component match
+        if (!(read_only ? stat_ro(next) : stat(next)).exists) {  // case-insensitive component match
             std::vector<std::string> names;
-            if (list(p, names))
+            if (read_only ? list_ro(p, names) : list(p, names))
                 for (auto &n : names)
                     if (!strcasecmp(n.c_str(), c.c_str())) { next = p + "/" + n; break; }
         }
@@ -108,6 +110,27 @@ HostStat Vfs::stat(const std::string &p)
     r.size = r.dir ? 0 : (uint64_t)st.st_size;
     r.mtime = (int64_t)st.st_mtime;
     return r;
+}
+
+HostStat Vfs::stat_ro(const std::string &p) const
+{
+    if (!ro_cache) return stat(p);
+    auto it = ro_stat_.find(p);
+    if (it != ro_stat_.end()) return it->second;
+    return ro_stat_[p] = stat(p);
+}
+
+bool Vfs::list_ro(const std::string &dir, std::vector<std::string> &names) const
+{
+    if (!ro_cache) return list(dir, names);
+    auto it = ro_list_.find(dir);
+    if (it == ro_list_.end()) {
+        if (!list(dir, names)) return false;  // a failed listing is not kept (not a folder: callers stat first)
+        ro_list_[dir] = names;
+        return true;
+    }
+    names = it->second;
+    return true;
 }
 
 bool Vfs::list(const std::string &dir, std::vector<std::string> &names)

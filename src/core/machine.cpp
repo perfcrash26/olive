@@ -557,7 +557,7 @@ bool Machine::run_until(uint64_t max_instructions)
             bool any = false;
             for (auto &t : threads) any |= !t->terminated;
             if (!any) { logf("[kernel] all threads exited"); stopped = true; break; }
-            if (wake == UINT64_MAX && interrupts.empty() && timers.empty()) { logf("[kernel] deadlock: every thread waits forever"); stopped = true; exit_code = 2; break; }
+            if (wake == UINT64_MAX && interrupts.empty() && timers.empty() && pending_reads.empty()) { logf("[kernel] deadlock: every thread waits forever"); stopped = true; exit_code = 2; break; }
             // threaded GPU still drawing: wait for it first (what it finishes may wake a thread); skipping ahead
             // instead would let vertical blanks pass while the frame is still being drawn
             const unsigned ik = soonest == next_vblank ? 0 : soonest == next_timer() ? 1 : soonest == wake ? 3 : 2;

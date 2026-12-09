@@ -108,6 +108,13 @@ which replay (60475 recorded forms), the fuzzer and the gates check bit for bit.
   wait that completes later) or retry (a contended lock).
 - **Threads:** guest threads are scheduled in slices on the emulator thread, with IRQL and priorities. Timers,
   DPCs and interrupt service routines run as guest code.
+- **Files:** `core/vfs.h` maps the devices onto host folders. The read-only disc's stat results and folder listings
+  are cached (marker `nodisccache`: off): on the SD card each lookup is a trip through the file system process
+  (~1 ms), and MvC2 probes `Media\Sounds` ~150 times a load. Reads run on the emulator thread and complete at once,
+  except with marker `asyncread` (not a default; it changes guest timing): a disc read that needs the host goes to a
+  core-2 worker and completes at a virtual due time from a drive model (1 ms + 16 MB/s). An asynchronous handle
+  gets `STATUS_PENDING`, a synchronous one blocks only the calling guest thread, so the other threads (the game's
+  software mixers) keep running during a load, as on the Xbox, where DVD reads are DMA.
 
 ## Video
 

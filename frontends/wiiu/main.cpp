@@ -119,6 +119,7 @@ int emu_thread(int, const char **)
         olive::led::t_last = olive::led::clock32();
         olive::led::on = true;
     }
+    m.vfs.ro_cache = !marker("nodisccache");  // the disc's metadata cached (stat results, folder listings)
     if (!marker("interp")) {  // olive A: the fastmem window before the JIT starts (marker nofastmem: off)
         // by default (console MvC2 -2.1 %, hashes identical); marker nofastmem: off (A/B)
         std::string why = "marker nofastmem";
@@ -169,6 +170,7 @@ int emu_thread(int, const char **)
     // the audio hash over a fixed stretch (OLIVE DONE): to the end of the run it stopped at a wall-clock-dependent
     // 64-word chunk (the Cemu gate's audio flake); 576000 words is below the shortest MvC2 gate run
     m.apu_hash_limit = 576000;
+    if (marker("asyncread")) io_worker_start(m);  // threads.cpp
     apply_jit_report_switches(m);
     apply_device_switches(m);
     if (g_bat_keys.count("parkat")) g_parktest_at = strtoull(g_bat_keys["parkat"].c_str(), nullptr, 10);
@@ -643,6 +645,7 @@ int main(int, char **)
         // so neither waits
         OSJoinThread(&th, &ret);
         WHBLogPrint("[olive] exit: emulator thread joined");
+        io_worker_stop();  // marker asyncread
         if (g_apu_started) {  // the render thread drains its ring, then ends
             g_apu_stop = true;
             int r;

@@ -112,6 +112,7 @@ uint64_t Machine::next_timer() const
 {
     uint64_t t = UINT64_MAX;
     for (auto &kv : timers) t = std::min(t, kv.second.due);
+    for (auto &p : pending_reads) t = std::min(t, p.due);  // asynchronous reads complete then (idle skips stop)
     return t;
 }
 
@@ -149,6 +150,7 @@ void Machine::fire_timers()
 void kernel_tick(Machine &m)
 {
     m.hardware_tick();
+    if (!m.pending_reads.empty()) m.io_complete(m.time_100ns());  // asynchronous disc reads now due
     m.fire_timers();
     uint64_t t = m.time_100ns(), up = t - m.boot_time;
     m.wr32(g_data_addr[ORD_KeTickCount], (uint32_t)m.tick_ms_.at(up));
