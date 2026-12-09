@@ -65,10 +65,22 @@ void present_frame(olive::Machine &m)
                      tv ? tv->surface.height : 0);
         logged = true;
     }
-    const bool tv = gx2.present(p, w, h, pitch, WHBGfxGetTVColourBuffer(), WHBGfxGetTVContextState());
+    // the video overlay (XMV movies): only while the guest runs it; otherwise ov stays null and present draws the frame alone
+    const olive::Nv2a::Overlay ovd = m.gpu.overlay();
+    const uint8_t *ovp = ovd.active ? m.ptr(ovd.addr, ovd.pitch * (ovd.in_h + (ovd.t0 >> 3) + 1)) : nullptr;
+    const olive::Nv2a::Overlay *ov = ovp ? &ovd : nullptr;
+    static bool ov_logged;
+    if (ov && !ov_logged) {
+        WHBLogPrintf("[olive] overlay: %08x %ux%u pitch %u %s -> %u,%u %ux%u step %08x %08x key %08x keyed %d", ovd.addr, ovd.in_w,
+                     ovd.in_h, ovd.pitch, ovd.uyvy ? "UYVY" : "YUY2", ovd.out_x, ovd.out_y, ovd.out_w, ovd.out_h, ovd.ds_dx,
+                     ovd.dt_dy, ovd.key, (int)ovd.keyed);
+        ov_logged = true;
+    }
+    const bool tv = gx2.present(p, w, h, pitch, WHBGfxGetTVColourBuffer(), WHBGfxGetTVContextState(), false, ov, ovp);
     if (tv) WHBGfxFinishRenderTV();
     // the GamePad: the same frame, no CPU writes in between (this thread): the TV's flush covers it
-    if (gx2.present(p, w, h, pitch, WHBGfxGetDRCColourBuffer(), WHBGfxGetDRCContextState(), tv && gx2.present_once)) WHBGfxFinishRenderDRC();
+    if (gx2.present(p, w, h, pitch, WHBGfxGetDRCColourBuffer(), WHBGfxGetDRCContextState(), tv && gx2.present_once, ov, ovp))
+        WHBGfxFinishRenderDRC();
     GX2SwapScanBuffers();
     GX2Flush();
     static bool on;

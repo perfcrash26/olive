@@ -319,6 +319,7 @@ void Nv2a::write_locked(uint32_t off, unsigned size, uint32_t val)
         }
         fb_start_.store(val, std::memory_order_relaxed);
     }
+    if ((a >> 12) == 8) __atomic_store_n(&pvideo_[(a & 0xFFF) >> 2], val, __ATOMIC_RELAXED);  // PVIDEO: see overlay()
     regs_[a] = val;
 }
 
@@ -1015,4 +1016,29 @@ const char *Nv2a::method_group_name(int g)
     return g >= 0 && g < MG_N ? n[g] : "?";
 }
 
+}  // namespace olive
+
+namespace olive {
+Nv2a::Overlay Nv2a::overlay() const
+{
+    // register layout as in envytools / xemu (NV_PVIDEO_*): buffer 0 only (D3D uses one). From the shadow copy:
+    // any thread may ask, without the lock (a frame may see half of an update)
+    Overlay o;
+    const uint32_t P = 0x8000;
+    if (!(pv(P + 0x700) & 1) || (pv(P + 0x704) & 1)) return o;  // BUFFER_0_USE, STOP
+    const uint32_t size_in = pv(P + 0x928), point_in = pv(P + 0x930), point_out = pv(P + 0x948),
+                   size_out = pv(P + 0x950), fmt = pv(P + 0x958);
+    o.addr = (pv(P + 0x900) + pv(P + 0x920)) & (ram_size - 1);
+    o.pitch = fmt & 0x1FFF;
+    o.uyvy = !((fmt >> 16) & 1);  // COLOR 1: LE_CR8YB8CB8YA8 (bytes Y0 U Y1 V, YUY2); 0: LE_YB8CR8YA8CB8 (UYVY)
+    o.keyed = (fmt >> 20) & 1;
+    o.key = pv(P + 0xB00);
+    o.in_w = size_in & 0x7FF, o.in_h = (size_in >> 16) & 0x7FF;
+    o.s0 = point_in & 0x7FFF, o.t0 = point_in >> 17;
+    o.ds_dx = pv(P + 0x938), o.dt_dy = pv(P + 0x940);
+    o.out_x = point_out & 0xFFF, o.out_y = (point_out >> 16) & 0xFFF;
+    o.out_w = size_out & 0xFFF, o.out_h = (size_out >> 16) & 0xFFF;
+    o.active = o.pitch && o.in_w && o.in_h && o.out_w && o.out_h;
+    return o;
+}
 }  // namespace olive

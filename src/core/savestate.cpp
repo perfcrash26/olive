@@ -143,6 +143,7 @@ template <class A> void Nv2a::state(A &a)
 {
     a.io(regs_);
     fb_start_.store(reg(PCRTC_START), std::memory_order_relaxed);
+    if (a.load) pvideo_resync();
     a.io(dac_index_); a.io(dac_comp_); a.io(in_vblank_); a.io(edge_);
     a.io(ramin_);
     a.io(pfifo_); a.io(pgraph_);

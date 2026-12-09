@@ -155,6 +155,15 @@ public:
     bool take_irq_edge();
 
     uint32_t fb_start() const { return fb_start_.load(std::memory_order_relaxed); }
+    // PVIDEO (the video overlay, NV_PVIDEO at 0x8000): buffer 0 as the guest last programmed it (D3D UpdateOverlay).
+    // Scanout composites it over the frame buffer (YUV 4:2:2), inside the output rectangle, where the frame buffer
+    // holds the colour key when keying is on. active is false when the guest stopped it or never started it.
+    struct Overlay {
+        bool active = false, uyvy = false, keyed = false;
+        uint32_t addr = 0, pitch = 0, in_w = 0, in_h = 0, out_x = 0, out_y = 0, out_w = 0, out_h = 0, key = 0;
+        uint32_t s0 = 0, t0 = 0, ds_dx = 0, dt_dy = 0;  // in-point (S 12.4, T 12.3 texels) and steps (20-bit fraction)
+    };
+    Overlay overlay() const;
 
     // ---- stage 2a: threaded GPU. With `threaded`, the pusher, PGRAPH and the hardware backend run on the thread
     // in gpu_thread_loop (on the Wii U the core that owns GX2). The CPU side (read, write, vblank, interrupts) takes
@@ -329,6 +338,10 @@ public:
 private:
     std::unordered_map<uint32_t, uint32_t> regs_;
     uint32_t reg(uint32_t off) const { auto it = regs_.find(off); return it == regs_.end() ? 0 : it->second; }
+    // PVIDEO's registers again, read without the lock by overlay() (the present runs on the GX2 thread, unlocked)
+    uint32_t pvideo_[0x1000 / 4] = {};
+    uint32_t pv(uint32_t off) const { return __atomic_load_n(&pvideo_[(off & 0xFFF) >> 2], __ATOMIC_RELAXED); }
+    void pvideo_resync() { for (uint32_t o = 0; o < 0x1000; o += 4) __atomic_store_n(&pvideo_[o >> 2], reg(0x8000 + o), __ATOMIC_RELAXED); }
     unsigned dac_index_ = 0, dac_comp_ = 0;
     bool in_vblank_ = false, edge_ = false;
     // edge_ is read without the lock (take_irq_edge's fast path, every scheduler tick)

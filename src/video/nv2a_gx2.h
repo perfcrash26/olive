@@ -1,6 +1,7 @@
 // NV2A hardware renderer on the Wii U GPU (nv2a_gx2.cpp). Use it from the core that owns GX2.
 #pragma once
 #include <gx2/surface.h>
+#include <gx2/texture.h>
 
 #include <string>
 
@@ -100,10 +101,16 @@ public:
     // stage 2a present (GPU thread): draw a guest frame (B,G,R,A bytes, linear rows of `pitch` bytes) into dst,
     // 4:3 letterboxed and cleared black around it, in dst's context state (WHBGfx's TV / DRC one)
     // again: the same image as the previous call (the second screen): its copy and the CPU cache flush are reused
-    bool present(const uint8_t *image, unsigned w, unsigned h, unsigned pitch, GX2ColorBuffer *dst, void *dst_ctx, bool again = false);
+    // ov / ov_image: the video overlay (Nv2a::overlay(), active) and its surface, drawn over the frame; null (every
+    // title that never starts the overlay): nothing more than the frame
+    bool present(const uint8_t *image, unsigned w, unsigned h, unsigned pitch, GX2ColorBuffer *dst, void *dst_ctx, bool again = false,
+                 const Nv2a::Overlay *ov = nullptr, const uint8_t *ov_image = nullptr);
     uint64_t presents = 0, present_copies = 0;  // present_copies: frames copied first (pitch / alignment)
+    uint64_t overlay_presents = 0, overlay_copies = 0;  // presents with the video overlay; its surfaces copied first
     uint64_t present_ticks = 0, present_reuses = 0;  // time in present (both screens); second screens that reused the flush
     bool present_once = true;
+    void present_overlay(const Nv2a::Overlay &ov, const uint8_t *image, GX2Texture &frame, uint8_t *vb, float x0, float sx,
+                         float sy, bool again);
     bool sync_noflush = true;  // marker nosyncnoflush: flush every target before its write-back even when unwritten
     uint64_t sync_flush_skips = 0;  // marker nopresentonce: flush the frame for each screen again (A/B)
     // W13: compiled shader pairs kept across runs (gx2_shader_cache.cpp); counters for the SHADER line

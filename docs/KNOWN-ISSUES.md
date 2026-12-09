@@ -40,6 +40,14 @@
 - **Peaks at 32767** in Halo's intro windows: clipping in the game's mix or in the summed sources, not checked.
 
 ## Rendering
+- **Video overlay (PVIDEO):** composited by the host screenshots (`Machine::overlay_pixel`) and the GX2 present
+  (`Gx2Renderer::present_overlay`: the YUV 4:2:2 surface as a texture straight from guest RAM, nearest sampling,
+  BT.601, colour key as an alpha test). Only buffer 0, nearest scaling (no filter), and only 4:2:2 formats; keying is
+  implemented but untested (KOTOR's XMV trailer does not key). The software-renderer Wii U present does not draw it.
+- **Guest virtual memory is physical memory (VA = PA):** a large NtAllocateVirtualMemory needs a contiguous run of free
+  pages. JSRF runs out after its loading screen (8 / 4 / 2 / 1.9 MB requests fail with 13.9 MB free in pieces; allocating
+  virtual memory bottom-up still fails, 1 MB with 17.6 MB free), cannot load Media/Disp/SprNorm1.dat and shows its disc
+  error. Needs a page-granular virtual-to-physical mapping for NtAllocateVirtualMemory.
 - **Palette memo (gx2_draw.cpp slow path):** the per-stage memo is refreshed without `memo.pal`, so a later draw
   can reuse a copy decoded with another palette. One-line fix (`memo.pal = palkey`), may change hashes.
 - Halo's opening cutscene in Cemu shows a diagonal light wedge over the stars. Not checked on the console.
