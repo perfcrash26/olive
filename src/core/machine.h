@@ -27,6 +27,7 @@ namespace olive {
 constexpr uint32_t RAM_SIZE = 64u << 20;        // retail Xbox
 constexpr uint32_t PAGE = 4096;
 constexpr uint32_t CONTIG_BASE = 0x80000000u;   // contiguous memory: alias of physical RAM
+constexpr uint32_t FB_APERTURE = 0xF0000000u;   // the NV2A frame-buffer aperture (BAR1): RAM again (D3DLOCK_TILED views)
 constexpr uint32_t HLE_BASE = 0x8F000000u;      // emulator-owned: thunks, kernel data, KPCR, kernel pool
 constexpr uint32_t HLE_SIZE = 4u << 20;
 constexpr uint32_t THUNK_BASE = HLE_BASE;       // 4 bytes per kernel ordinal: ud2 + ordinal
@@ -127,6 +128,7 @@ public:
     // XBE image when it is mapped to other pages (xbe_remap)
     uint32_t phys_of(uint32_t va) const
     {
+        if ((va >> 28) == 0xF && (va & 0x0FFFFFFFu) < RAM_SIZE) return va & 0x0FFFFFFFu;  // the GPU aperture
         const uint32_t a = va & 0x7FFFFFFFu;
         if (xbe_remap && !(va & 0x80000000u) && a - xbe.base < xbe_span) return xbe_phys + (a - xbe.base);
         return a;
@@ -160,6 +162,16 @@ public:
     void phys_free(uint32_t addr);
     uint32_t phys_size(uint32_t addr);
     uint32_t free_pages() const { uint32_t n = 0; for (uint8_t u : page_used_) n += !u; return n; }
+    std::string page_map() const  // one character per 256 KB of RAM: '.' all free, '#' all used, '+' mixed
+    {
+        std::string s;
+        for (size_t i = 0; i < page_used_.size(); i += 64) {
+            unsigned u = 0;
+            for (size_t j = i; j < i + 64 && j < page_used_.size(); j++) u += page_used_[j] != 0;
+            s += u == 0 ? '.' : u == 64 ? '#' : '+';
+        }
+        return s;
+    }
     bool phys_reserve(uint32_t addr, uint32_t size);
     uint32_t pool_alloc(uint32_t size);  // kernel pool (HLE area)
     void pool_free(uint32_t addr);
@@ -175,6 +187,8 @@ public:
                           bool system_routine_call, bool suspended);
     Thread *cur = nullptr;
     std::vector<std::unique_ptr<Thread>> threads;
+    Thread *apc_owner = nullptr;  // the thread whose user APCs are running (they run on irq_ctx_), see run_user_apcs
+    bool debug_service(Thread &t);  // INT 2Dh (DbgPrint and friends) with no debugger attached
     void terminate_thread(Thread *t, uint32_t status);
 
     // ---- time
@@ -404,6 +418,7 @@ public:
     uint8_t gpio_[32] = {};
     std::map<uint16_t, bool> ports_seen_;
     bool screenshot_ppm(const char *path);
+    void overlay_pixel(const Nv2a::Overlay &ov, uint32_t dx, uint32_t dy, uint8_t rgb[3]);  // PVIDEO, for screenshots
     // displayed image: guest pointer, width, height, pitch, bytes per pixel (false if no mode is set)
     bool display(uint32_t &addr, unsigned &w, unsigned &h, unsigned &pitch, unsigned &bpp);
     uint32_t display_hash();  // FNV-1a over the visible pixels (host vs console comparison)

@@ -157,7 +157,11 @@ void Machine::voice_on(uint32_t arg)
     }
     apu_wr32(va + V_PAR_OFFSET, apu_rd32(va + V_PAR_OFFSET) & 0xFF000000u);  // CBO = 0
     ApuVoice &st = apu_voices_[v];
+    // the SSLs given before VOICE_ON belong to this start (DirectSound sets SSL A, then starts the stream): only the
+    // play position resets
+    const ApuVoice keep = st;
     st = ApuVoice();
+    for (int k = 0; k < 2; k++) st.ssl_base[k] = keep.ssl_base[k], st.ssl_count[k] = keep.ssl_count[k];
     apu_epoch_[v]++;  // the render side's decode cache for this voice is stale
     // envelope: the state the method gives, its counter preset
     uint32_t ea = (arg >> 28) & 0xF, count = 0;

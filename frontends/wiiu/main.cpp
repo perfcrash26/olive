@@ -344,6 +344,15 @@ int main(int, char **)
                 g_save_dir = m.vfs.root;
             }
         }
+        // battery key game=<folder>: this run's game from sd:/wiiu/olive/<folder>/ (cdrom0/default.xbe), so one kit
+        // can cover several games
+        auto g = g_bat_keys.find("game");
+        if (g != g_bat_keys.end() && !g->second.empty() && g->second.find('/') == std::string::npos &&
+            g->second.find("..") == std::string::npos) {
+            m.vfs.root = "/vol/external01/wiiu/olive/" + g->second;
+            state_path = m.vfs.root + "/state.xst";
+            g_save_dir = m.vfs.root;
+        }
         WHBLogPrintf("[olive] game files: %s", m.vfs.root.c_str());
     }
     {  // battery key state=<file>: another save state in the same folder (e.g. a hotkey capture save-<vblank>.xst)
@@ -359,6 +368,7 @@ int main(int, char **)
         if (marker("xberemap")) m.xbe_remap_force = 1;  // test: the XBE image on other pages for any title
         // a play build without a bundled game: choose one of the game folders on the SD card (Exp4)
         std::string xbe_path = "/vol/content/default.xbe";
+        if (g_bat_keys.count("game")) xbe_path = m.vfs.root + "/cdrom0/default.xbe";  // the run's own game
         if (!olive::Vfs::stat(xbe_path.c_str()).exists) {
             std::string folder, title;
             if (game_select(folder, title)) {

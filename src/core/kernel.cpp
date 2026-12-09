@@ -20,9 +20,9 @@ const HandlerEntry k_handlers[] = {
     H(KeSetPriorityThread), H(KeQueryBasePriorityThread), H(KeAlertThread),
     H(NtResumeThread), H(NtSuspendThread), H(NtClose), H(ObReferenceObjectByHandle), H(ObfReferenceObject),
     H(ObfDereferenceObject), H(NtDuplicateObject), H(NtAllocateVirtualMemory), H(NtFreeVirtualMemory),
-    H(NtQueryVirtualMemory), H(MmAllocateContiguousMemory), H(MmAllocateContiguousMemoryEx), H(MmFreeContiguousMemory),
+    H(NtQueryVirtualMemory), H(NtProtectVirtualMemory), H(MmAllocateContiguousMemory), H(MmAllocateContiguousMemoryEx), H(MmFreeContiguousMemory),
     H(MmAllocateSystemMemory), H(MmFreeSystemMemory), H(MmGetPhysicalAddress), H(MmQueryAllocationSize),
-    H(MmPersistContiguousMemory), H(MmClaimGpuInstanceMemory), H(MmSetAddressProtect), H(MmQueryAddressProtect), H(MmMapIoSpace), H(MmUnmapIoSpace),
+    H(MmPersistContiguousMemory), H(MmClaimGpuInstanceMemory), H(MmCreateKernelStack), H(MmDeleteKernelStack), H(FscGetCacheSize), H(FscSetCacheSize), H(FscInvalidateIdleBlocks), H(MmSetAddressProtect), H(MmQueryAddressProtect), H(MmMapIoSpace), H(MmUnmapIoSpace),
     H(ExAllocatePool), H(ExAllocatePoolWithTag), H(ExFreePool), H(RtlInitializeCriticalSection),
     H(RtlEnterCriticalSection), H(RtlTryEnterCriticalSection), H(RtlLeaveCriticalSection), H(KeInitializeEvent),
     H(KeSetEvent), H(KeResetEvent), H(KePulseEvent), H(KeInitializeSemaphore), H(KeReleaseSemaphore),
@@ -183,9 +183,19 @@ void Machine::kernel_call(Thread &t, uint32_t ordinal)
     static const bool trace = getenv("OLIVE_TRACE_KCALL") != nullptr;
     if (trace) {
         const x86::Cpu &c = t.cpu;
-        logf("[kcall] %llu %s eax=%08x ecx=%08x edx=%08x ebx=%08x esp=%08x ebp=%08x esi=%08x edi=%08x efl=%08x",
-             (unsigned long long)instructions, e->name, c.r[0], c.r[1], c.r[2], c.r[3], c.r[4], c.r[5], c.r[6], c.r[7],
+        logf("[kcall] %llu %s ret=%08x eax=%08x ecx=%08x edx=%08x ebx=%08x esp=%08x ebp=%08x esi=%08x edi=%08x efl=%08x",
+             (unsigned long long)instructions, e->name, rd32(c.r[4]), c.r[0], c.r[1], c.r[2], c.r[3], c.r[4], c.r[5], c.r[6], c.r[7],
              c.eflags);
+        static const bool stack = getenv("OLIVE_TRACE_KCALL_STACK") != nullptr;
+        if (stack) {  // the EBP frame chain (return addresses), for frame-pointer code
+            char b[160];
+            int n = 0;
+            uint32_t fp = c.r[5];
+            for (int d = 0; d < 8 && fp && fp < 0x04000000 && n < 140; d++, fp = rd32(fp))
+                n += snprintf(b + n, sizeof b - n, " %08x", rd32(fp + 4));
+            logf("[kcall]   frames%s args %08x %08x %08x %08x %08x %08x", n ? b : " -", rd32(c.r[4] + 4), rd32(c.r[4] + 8),
+                 rd32(c.r[4] + 12), rd32(c.r[4] + 16), rd32(c.r[4] + 20), rd32(c.r[4] + 24));
+        }
     }
     if (count_kcalls) {  // T1: kernel calls per guest thread
         if (t.kcalls.empty()) t.kcalls.assign(MAX_ORDINAL + 1, 0);

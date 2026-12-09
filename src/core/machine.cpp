@@ -21,6 +21,7 @@ Machine::Machine() : ram_(RAM_SIZE + RAM_ALIGN + 16, 0), hle_(HLE_SIZE + 16 + RA
     hle_base_ = hle_.data() + ((RAM_ALIGN - ((uintptr_t)hle_.data() & (RAM_ALIGN - 1))) & (RAM_ALIGN - 1));
     mem.map(0, RAM_SIZE, ram_base_);
     mem.map(CONTIG_BASE, RAM_SIZE, ram_base_);  // contiguous-memory alias
+    mem.map(FB_APERTURE, RAM_SIZE, ram_base_);  // GPU aperture alias (linear: tile regions are not modelled)
     mem.map(HLE_BASE, HLE_SIZE, hle_base_);
     mem.io_ctx = this;  // port I/O callbacks (port_in / port_out)
     gpu.ram = ram_base_;
@@ -299,6 +300,18 @@ bool Machine::load_xbe(const uint8_t *d, size_t n, std::string &err)
         } else if (!phys_reserve(xbe.base, xbe.image_size)) { err = "XBE does not fit"; return false; }
     }
     memcpy(ptr(xbe.base, hdr_size), d, hdr_size);
+    if (!xbe_remap) {
+        // 0x80010000 is the kernel's PE image on a real Xbox; later XDK startups (Fable, Half-Life 2, KOTOR) read its
+        // e_lfanew at 0x8001003c and check whether the last section is INIT. Here that address aliases the XBE header's
+        // signature bytes (0x04..0x103, read by nobody else), so a minimal header goes there: e_lfanew 0x40, "PE",
+        // one section ".text", no optional header.
+        uint8_t *h = ptr(xbe.base, 0x80);
+        memset(h + 0x3C, 0, 0x44);
+        h[0x3C] = 0x40;
+        memcpy(h + 0x40, "PE\0\0", 4);
+        h[0x46] = 1;                     // NumberOfSections
+        memcpy(h + 0x58, ".text", 5);   // section 0 name (SizeOfOptionalHeader 0)
+    }
 
     // section headers: flags, vaddr, vsize, raw addr, raw size, name addr, ...
     for (uint32_t i = 0; i < nsect; i++) {
@@ -429,6 +442,29 @@ void Machine::attach_cpu(x86::Cpu &c)
         }
     };
     c.wrmsr = [](x86::Cpu *, uint32_t idx, uint64_t) { return idx >= 0x200 && idx < 0x300; };  // MTRR writes ignored
+}
+
+// INT 2Dh: the kernel debug services (eax 1 = print, 2 = prompt, 3 / 4 = load / unload symbols). A retail kernel with
+// no debugger returns at once and skips the INT 3 that follows the INT 2Dh. The first prints are logged (PGR's debug
+// output). Returns false for any other fault.
+bool Machine::debug_service(Thread &t)
+{
+    x86::Cpu &c = t.cpu;
+    if (c.fault != x86::Fault::INT || c.int_no != 0x2D) return false;
+    static unsigned printed;
+    if (c.r[x86::EAX] == 1 && printed < 50 && c.r[x86::EDX] && c.r[x86::EDX] < 512) {
+        std::string s;
+        for (uint32_t i = 0; i < c.r[x86::EDX]; i++) {
+            const char ch = (char)rd8(c.r[x86::ECX] + i);
+            if (ch != '\n' && ch != '\r') s += ch;
+        }
+        logf("[dbg] %s", s.c_str());
+        if (++printed == 50) logf("[dbg] (further debug prints not logged)");
+    }
+    c.fault = x86::Fault::None;
+    c.eip += 2;                      // past CD 2D
+    if (rd8(c.eip) == 0xCC) c.eip++;  // and the INT 3 the kernel skips
+    return true;
 }
 
 void Machine::terminate_thread(Thread *t, uint32_t status)
@@ -607,6 +643,7 @@ bool Machine::run_until(uint64_t max_instructions)
                 terminate_thread(next, c.r[x86::EAX]);
                 break;
             }
+            if (debug_service(*next)) continue;
             const char *why = c.fault == x86::Fault::UNIMPL ? "unimplemented instruction" : "fault";
             uint8_t b[8] = {};
             for (int k = 0; k < 8; k++) b[k] = rd8(c.eip + k);
@@ -757,6 +794,7 @@ bool Machine::call_guest_run(uint32_t fn, const std::vector<uint32_t> &args)
         instructions++;
         if (c.fault == x86::Fault::None) continue;
         if (c.fault == x86::Fault::UD && c.eip == THUNK_IRQ_DONE) { ok = true; guest_ret = c.r[x86::EAX]; break; }
+        if (debug_service(t)) continue;
         if (c.fault == x86::Fault::UD && c.eip >= THUNK_BASE && c.eip < THUNK_BASE + 4 * MAX_ORDINAL) {
             kernel_call(t, (c.eip - THUNK_BASE) / 4);
             if (t.wait != Thread::Wait::None || t.yield) { logf("[kernel] an ISR/DPC tried to block"); break; }
@@ -783,6 +821,9 @@ uint32_t Machine::port_in(uint16_t port, int size)
     if (port >= 0x80C0 && port < 0x80E0) {
         uint32_t v = 0;
         for (int i = 0; i < size && port - 0x80C0 + i < 32; i++) v |= (uint32_t)gpio_[port - 0x80C0 + i] << (8 * i);
+        // GPIO 0 bit 5 is an input: the video encoder's field, which alternates every vblank (D3D's vblank handler
+        // reads it in interlaced modes; a stuck field kept XMV playback, which starts on an even field, waiting)
+        if (port == 0x80C0) v = (v & ~0x20u) | (vblanks & 1 ? 0x20u : 0);
         return v;
     }
     if (!ports_seen_[port]) { ports_seen_[port] = true; logf("[io] port %04x read (%d bytes): 0", port, size); }
@@ -902,6 +943,24 @@ uint32_t Machine::display_hash()
     return hash;
 }
 
+// one overlay pixel at (dx, dy) inside its output rectangle: nearest texel of the YUV 4:2:2 surface, BT.601
+void Machine::overlay_pixel(const Nv2a::Overlay &ov, uint32_t dx, uint32_t dy, uint8_t rgb[3])
+{
+    uint32_t sx = (uint32_t)((((uint64_t)ov.s0 << 16) + (uint64_t)dx * ov.ds_dx) >> 20);  // S is 12.4: << 16 = 20-bit fraction
+    uint32_t sy = (uint32_t)((((uint64_t)ov.t0 << 17) + (uint64_t)dy * ov.dt_dy) >> 20);  // T is 12.3
+    if (sx >= ov.in_w) sx = ov.in_w - 1;
+    if (sy >= ov.in_h) sy = ov.in_h - 1;
+    const uint32_t a = ov.addr + sy * ov.pitch + (sx & ~1u) * 2;
+    const uint8_t *p = ptr(a, 4);
+    if (!p) { rgb[0] = rgb[1] = rgb[2] = 0; return; }
+    // YUY2 (Y0 U Y1 V) or UYVY (U Y0 V Y1)
+    const int yv = ov.uyvy ? p[(sx & 1) ? 3 : 1] : p[(sx & 1) ? 2 : 0];
+    const int u = (ov.uyvy ? p[0] : p[1]) - 128, v = (ov.uyvy ? p[2] : p[3]) - 128;
+    const float yy = 1.164f * (float)(yv - 16);
+    const float c[3] = {yy + 1.596f * (float)v, yy - 0.392f * (float)u - 0.813f * (float)v, yy + 2.017f * (float)u};
+    for (int i = 0; i < 3; i++) rgb[i] = (uint8_t)(c[i] < 0 ? 0 : c[i] > 255 ? 255 : (int)c[i]);
+}
+
 bool Machine::screenshot_ppm(const char *path)
 {
     uint32_t fb;
@@ -910,10 +969,27 @@ bool Machine::screenshot_ppm(const char *path)
     FILE *f = fopen(path, "wb");
     if (!f) return false;
     fprintf(f, "P6\n%u %u\n255\n", w, h);
+    const Nv2a::Overlay ov = gpu.overlay();
+    static const bool ov_trace = getenv("OLIVE_TRACE_OVERLAY") != nullptr;
+    if (ov_trace)
+    {
+        uint32_t nz = 0;
+        for (uint32_t i = 0; ov.active && i < ov.pitch * ov.in_h; i += 4) nz += rd32(ov.addr + i) != 0;
+        logf("[video] overlay surface: %u non-zero words, first %08x %08x", nz, rd32(ov.addr), rd32(ov.addr + 4));
+        logf("[video] overlay %d: addr %08x pitch %u %s in %ux%u at %u/16,%u/8 step %08x %08x out %u,%u %ux%u key %d %08x", ov.active, ov.addr,
+             ov.pitch, ov.uyvy ? "UYVY" : "YUY2", ov.in_w, ov.in_h, ov.s0, ov.t0, ov.ds_dx, ov.dt_dy, ov.out_x, ov.out_y, ov.out_w, ov.out_h,
+             ov.keyed, ov.key);
+    }
     for (unsigned y = 0; y < h; y++)
         for (unsigned x = 0; x < w; x++) {
             uint32_t a = (fb & 0x7FFFFFFFu) + y * pitch + x * bpp;
             uint8_t rgb[3];
+            const uint32_t raw = bpp == 4 ? rd32(a) & 0xFFFFFFu : rd16(a);
+            if (ov.active && x - ov.out_x < ov.out_w && y - ov.out_y < ov.out_h && (!ov.keyed || raw == (ov.key & (bpp == 4 ? 0xFFFFFFu : 0xFFFFu)))) {
+                overlay_pixel(ov, x - ov.out_x, y - ov.out_y, rgb);  // the video overlay, composited at scanout
+                fwrite(rgb, 1, 3, f);
+                continue;
+            }
             if (bpp == 4) { uint32_t p = rd32(a); rgb[0] = (uint8_t)(p >> 16); rgb[1] = (uint8_t)(p >> 8); rgb[2] = (uint8_t)p; }
             else {
                 uint16_t p = rd16(a);

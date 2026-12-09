@@ -101,15 +101,24 @@ inline uint64_t deadline(Machine &m, uint32_t timeout_ptr)
 inline bool run_user_apcs(Call &k, uint32_t wait_mode, uint32_t alertable)
 {
     if (k.retried || wait_mode != 1 || !alertable || k.t.user_apcs.empty()) return false;
-    std::vector<std::array<uint32_t, 3>> q;
-    q.swap(k.t.user_apcs);
-    for (auto &a : q) k.m.call_guest(a[0], {a[1], a[2], 0});  // (ApcContext, IoStatusBlock, Reserved)
+    Thread *const prev = k.m.apc_owner;
+    k.m.apc_owner = &k.t;  // I/O an APC starts completes to this thread (PGR's disc-to-cache copy chains read -> write)
+    // APCs the APCs queue (synchronous I/O completes at once) run in the same wait, as many rounds as there are
+    for (int round = 0; round < 4096 && !k.t.user_apcs.empty(); round++) {
+        std::vector<std::array<uint32_t, 3>> q;
+        q.swap(k.t.user_apcs);
+        for (auto &a : q) k.m.call_guest(a[0], {a[1], a[2], 0});  // (ApcContext, IoStatusBlock, Reserved)
+    }
+    k.m.apc_owner = prev;
     return true;
 }
 // I/O completion: the ApcRoutine of NtReadFile / NtWriteFile is queued to the caller
 inline void queue_io_apc(Call &k, uint32_t routine, uint32_t context, uint32_t iosb_ptr)
 {
-    if (routine) k.t.user_apcs.push_back({routine, context, iosb_ptr});
+    if (!routine) return;
+    // a call from a running APC (it runs on the interrupt context, id 0) queues to the thread that runs the APCs
+    Thread &to = (k.t.id == 0 && k.m.apc_owner) ? *k.m.apc_owner : k.t;
+    to.user_apcs.push_back({routine, context, iosb_ptr});
 }
 
 
@@ -248,6 +257,7 @@ uint32_t k_NtDuplicateObject(Call &k);
 uint32_t k_NtAllocateVirtualMemory(Call &k);
 uint32_t k_NtFreeVirtualMemory(Call &k);
 uint32_t k_NtQueryVirtualMemory(Call &k);
+uint32_t k_NtProtectVirtualMemory(Call &k);
 uint32_t k_MmAllocateContiguousMemory(Call &k);
 uint32_t k_MmAllocateContiguousMemoryEx(Call &k);
 uint32_t k_MmFreeContiguousMemory(Call &k);
@@ -257,6 +267,11 @@ uint32_t k_MmGetPhysicalAddress(Call &k);
 uint32_t k_MmQueryAllocationSize(Call &k);
 uint32_t k_MmPersistContiguousMemory(Call &k);
 uint32_t k_MmClaimGpuInstanceMemory(Call &k);
+uint32_t k_MmCreateKernelStack(Call &k);
+uint32_t k_MmDeleteKernelStack(Call &k);
+uint32_t k_FscGetCacheSize(Call &k);
+uint32_t k_FscSetCacheSize(Call &k);
+uint32_t k_FscInvalidateIdleBlocks(Call &k);
 uint32_t k_MmSetAddressProtect(Call &k);
 uint32_t k_MmQueryAddressProtect(Call &k);
 uint32_t k_MmMapIoSpace(Call &k);

@@ -355,7 +355,7 @@ K(NtReadFile)
             Machine &m = k.m;
             Machine::PendingRead p;
             const uint32_t obj = m.handle_object(k.arg(0));
-            p.file_id = m.rd32(obj + 8), p.obj = obj, p.t = &k.t, p.sync = f->sync_io, p.ra = small, p.pos = f->pos;
+            p.file_id = m.rd32(obj + 8), p.obj = obj, p.t = (k.t.id == 0 && m.apc_owner) ? m.apc_owner : &k.t, p.sync = f->sync_io, p.ra = small, p.pos = f->pos;
             p.buf = k.arg(5), p.len = len, p.iosb = k.arg(4), p.event = k.arg(1) ? m.handle_object(k.arg(1)) : 0;
             p.apc = k.arg(2), p.apc_ctx = k.arg(3);
             auto job = std::make_shared<Machine::HostRead>();
@@ -797,6 +797,12 @@ K(NtDeviceIoControlFile)
 }
 K(NtFsControlFile)
 {
+    // (FileHandle, Event, ApcRoutine, ApcContext, IoStatusBlock*, FsControlCode, ...): lock / unlock / dismount volume
+    // (FSCTL 6 / 7 / 8) succeed; the host file system has no cached volume state to flush or drop
+    if (k.arg(5) == 0x90018 || k.arg(5) == 0x9001C || k.arg(5) == 0x90020) {
+        iosb(k.m, k.arg(4), STATUS_SUCCESS, 0);
+        return STATUS_SUCCESS;
+    }
     k.m.logf("[kernel] NtFsControlFile code %#x: not supported", k.arg(5));
     iosb(k.m, k.arg(4), STATUS_INVALID_DEVICE_REQUEST, 0);
     return STATUS_INVALID_DEVICE_REQUEST;

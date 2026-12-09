@@ -153,6 +153,7 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `nativeoff` | jit | nativeoff=<names>: natives off by name, comma list (the NATIVE line's names; N0 per-native A/B) |
 | `x87inl` | jit | inline x87 forms mask outside runs (1 fld m32, 2 m64, 4 reg moves, 8 arith; default 15) |
 | `sampleat` | bench | vblank at which the samplers start |
+| `game` | bench | game=<folder>: this run's game from sd:/wiiu/olive/<folder>/cdrom0 (one kit, several games) |
 | `state` | bench | state=<file>: load that save state from the game folder (with marker loadstate; e.g. a hotkey capture save-<vblank>.xst) |
 | `gsample` | bench | gsample=parser: the GPU-side sampler on the parser thread (push-buffer parsing) instead of the GX2 thread |
 | `parkat` | bench | vblank at which a foreground release / acquire is simulated (park test) |
@@ -234,6 +235,8 @@ Generated from `src/common/settings.inc` by `tools/check-settings.sh --doc`; edi
 | `OLIVE_TRACE_FN` | host | olive_run: trace calls into a guest function |
 | `OLIVE_TRACE_IO` | core | trace file I/O |
 | `OLIVE_TRACE_KCALL` | core | trace kernel calls |
+| `OLIVE_TRACE_KCALL_STACK` | core | with OLIVE_TRACE_KCALL: the EBP frame chain of each kernel call |
+| `OLIVE_TRACE_OVERLAY` | video | log the video overlay (PVIDEO) registers at each host screenshot |
 | `OLIVE_TRACE_NV2A` | video | trace NV2A register accesses |
 | `OLIVE_TRACE_PGRAPH` | video | trace PGRAPH methods |
 | `OLIVE_TRACE_RANGE` | core | trace accesses to a guest range |

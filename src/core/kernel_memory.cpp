@@ -23,7 +23,12 @@ K(NtAllocateVirtualMemory)
         k.m.wr32(k.arg(0), b);
     } else {
         uint32_t a = k.m.phys_alloc(size, 0x10000, 0, RAM_SIZE, true);  // a virtual address (identity)
-        if (!a) return STATUS_NO_MEMORY;
+        if (!a) {
+            k.m.logf("[kernel] NtAllocateVirtualMemory %#x bytes: no 64 KB-aligned run of free pages (%u pages free)", size,
+                     k.m.free_pages());
+            k.m.logf("[kernel]   RAM map (256 KB each): %s", k.m.page_map().c_str());
+            return STATUS_NO_MEMORY;
+        }
         k.m.wr32(k.arg(0), a);
     }
     k.m.wr32(k.arg(2), size);
@@ -48,6 +53,17 @@ K(NtQueryVirtualMemory)
     k.m.wr32(mbi + 24, 0x20000);    // MEM_PRIVATE
     return STATUS_SUCCESS;
 }
+K(NtProtectVirtualMemory)
+{
+    // (BaseAddress*, RegionSize*, NewProtect, OldProtect*): no page protection model; the region is rounded to pages and
+    // the old protection reads PAGE_READWRITE (what NtQueryVirtualMemory reports)
+    uint32_t base = k.m.rd32(k.arg(0)), size = k.m.rd32(k.arg(1));
+    uint32_t b = base & ~(PAGE - 1), e = (base + size + PAGE - 1) & ~(PAGE - 1);
+    k.m.wr32(k.arg(0), b);
+    k.m.wr32(k.arg(1), e - b);
+    if (k.arg(3)) k.m.wr32(k.arg(3), 4);  // PAGE_READWRITE
+    return STATUS_SUCCESS;
+}
 K(MmAllocateContiguousMemory) { uint32_t a = k.m.phys_alloc(k.arg(0), PAGE); return a ? a | CONTIG_BASE : 0; }
 K(MmAllocateContiguousMemoryEx)
 {
@@ -69,6 +85,22 @@ K(MmClaimGpuInstanceMemory)
     if (k.arg(1)) k.m.wr32(k.arg(1), 0x10000);
     return CONTIG_BASE | (RAM_SIZE - 0x10000);
 }
+// a stack for a thread the title creates itself (DOA3): NumberOfBytes (page-rounded) of zeroed memory above a guard
+// page; the result is the stack base (its top). MmDeleteKernelStack(StackBase, StackLimit) frees the whole block.
+K(MmCreateKernelStack)
+{
+    const uint32_t size = (k.arg(0) + PAGE - 1) & ~(PAGE - 1);
+    const uint32_t a = k.m.phys_alloc(size + PAGE, PAGE);
+    if (!a) return 0;
+    for (uint32_t i = 0; i < size + PAGE; i += 4) k.m.wr32((a | CONTIG_BASE) + i, 0);
+    return (a | CONTIG_BASE) + PAGE + size;
+}
+K(MmDeleteKernelStack) { k.m.phys_free((k.arg(1) & ~CONTIG_BASE) - PAGE); return 0; }
+// the file-system cache (KOTOR sizes it): host files have their own cache, so the size is only remembered
+static uint32_t g_fsc_pages = 16;  // the retail default, 64 KB
+K(FscGetCacheSize) { return g_fsc_pages; }
+K(FscSetCacheSize) { g_fsc_pages = k.arg(0); return 0; }
+K(FscInvalidateIdleBlocks) { return 0; }
 K(MmSetAddressProtect) { return 0; }
 K(MmQueryAddressProtect) { return 4; }
 K(MmMapIoSpace) { return k.arg(0); }  // MMIO is mapped at its physical address
