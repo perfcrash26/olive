@@ -28,7 +28,20 @@
 - **P4:** core-0 priorities (submitter and APU render).
 - **T3:** no race tooling (needs a host fake-backend TSan build).
 
+## Audio (Exp5, 2026-12-09)
+- **Screen transitions:** while MvC2 loads (title, menus, VERSUS) the game falls up to ~1.5 s behind real time and its
+  software mixers stop; the output pauses cleanly (fade out / in) instead of playing. Most of the load is the
+  game's per-pixel surface converter (0x1fd6f0..0x1fdbxx): a native is the planned fix. `asyncread` (off) saves
+  another 0.5 s per load and 1.6 s per boot (kit mvc2ld1, deterministic) but changes guest timing.
+- **Save states made before 731b543** (e.g. save-3826 / save-4566) hold MvC2's failed DirectMusic init: no sound
+  effects after loading them. Boot fresh for effects.
+- **Halo below full speed:** the stretcher plays its audio at 50..70 % tempo (same pitch); fast dialogue is hard
+  to follow until Halo runs faster.
+- **Peaks at 32767** in Halo's intro windows: clipping in the game's mix or in the summed sources, not checked.
+
 ## Rendering
+- **Palette memo (gx2_draw.cpp slow path):** the per-stage memo is refreshed without `memo.pal`, so a later draw
+  can reuse a copy decoded with another palette. One-line fix (`memo.pal = palkey`), may change hashes.
 - Halo's opening cutscene in Cemu shows a diagonal light wedge over the stars. Not checked on the console.
 
 ## Tests and tools

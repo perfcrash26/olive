@@ -24,6 +24,10 @@ push-buffer wait (0x2896c0): the GPU side (submitter, core 0) limits live fights
 **Kit mvc2tex1 (2026-12-08, f718554): texture cache in place: mash 57.6 / 57.6 fps (78.0 / 78.1 s) vs notexinplace
 49.5 / 51.9 fps (90.4 / 86.3 s) = -11 % wall**, late windows 59.5-59.8 fps; idle 58.6; mash hashes identical
 run to run to v4500 with the fix.
+Kit mvc2ld1 (2026-12-09, 110812e): VERSUS -> fight load (10 s of guest time): no disc cache 12.67 / 12.70 s, disc
+metadata cache (default) 11.93 / 11.93 s, + asyncread 11.39 / 11.40 s; boot 4300 vblanks 75.1 / 73.7 / 72.1 s.
+**Exp5 kits (2026-12-09, d36b488): MvC2 mash 57.8 / 57.9 fps (77.8 / 77.6 s, late windows 59.7..60.0), idle 58.6;
+Halo ship battery 41.78 / 41.78 s (Exp4 42.40 / 42.33), menu 60.42 s (Exp4 60.41); all Halo hashes = Exp4.**
 
 | date | change | MvC2 | Halo |
 |---|---|---|---|
