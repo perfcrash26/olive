@@ -1,0 +1,55 @@
+# olive MvC2 live-fight mash script (presses.txt format; console battery key presses=mash.txt)
+# one 480-vblank (8 s) loop, repeated from vblank 100 on: phases are (vblank - 100) mod 480, so the same file
+# works from any fight state. P1 starts on the left facing right; directions below are screen directions.
+repeat 100 480
+# walk right, dash right, mash light / heavy
+100 RIGHT 50
+152 RIGHT 3
+157 RIGHT 4
+166 X 3
+174 X 3
+182 Y 3
+190 A 3
+198 B 3
+206 X 3
+214 Y 3
+# jump with air attacks
+224 UP 6
+234 X 3
+244 B 3
+254 Y 3
+# walk left, back dash
+270 LEFT 45
+318 LEFT 3
+323 LEFT 4
+# super jump (down, up) with air attacks
+334 DOWN 4
+338 UP 8
+350 Y 3
+360 B 3
+372 X 3
+# special: quarter circle forward (down, down-right, right) + punch
+392 DOWN 7
+396 RIGHT 6
+401 X 4
+# assist 1, then mash
+414 WHITE 4
+422 A 3
+430 X 3
+438 B 3
+# hyper combo: quarter circle forward + both punches
+450 DOWN 7
+454 RIGHT 6
+459 X+Y 5
+# assist 2, quarter circle back + kick, triggers
+478 BLACK 4
+490 DOWN 7
+494 LEFT 6
+499 A 4
+510 LT 4
+520 RT 4
+530 Y 3
+538 X 3
+546 B 3
+556 UP+RIGHT 6
+566 X 3

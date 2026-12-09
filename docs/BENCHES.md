@@ -10,9 +10,14 @@ Frame dropping and other "low-quality tricks" (the `pipeline` marker) never coun
 | bench | what | measure |
 |---|---|---|
 | MvC2 | match from a save state, 900 vblanks, scripted presses | wall seconds, game fps; display hashes v361 / v900 must not change |
+| MvC2 live fight (from 2026-12-08: in every MvC2 speed kit) | the same save, 4500 vblanks (75 s) driven by bench/mvc2/mash.txt (movement, jumps, attacks, specials, hypers, assists); template bench/mvc2/battery-template.cfg | game fps, LEDGER / TRAPPROF; v361 / v900 must not change (later hashes diverge run to run) |
 | Halo | scripted route from a save state (menu, campaign load, opening cutscene) | wall seconds, route fps, heavy-cutscene fps; hash v4600 (v5600 varies run to run) |
 
 ## Results (console)
+
+Live-fight baseline (kit mashmv1, 2026-12-08, apucap 94ed73e): mash 49.6 / 51.2 / 49.7 fps vs idle 58.6 fps from the
+same save. Core 1 is saturated in both; the guest does more work per frame in a live fight (JIT code 13.1 vs 11.2
+ms per frame, GPU wait +0.5 ms per frame).
 
 | date | change | MvC2 | Halo |
 |---|---|---|---|
