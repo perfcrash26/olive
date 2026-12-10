@@ -4,7 +4,7 @@
 # src/host/fs, src/test); olive_gpu: the NV2A device and its renderers (src/hw/nv2a, src/host/{sw,gx2,bink}).
 # Includes are root-relative to src/ ("machine/machine.h").
 # OLIVE_RELEASE (tools/build-wiiu.sh: RELEASE=1): the release build of a published "olive Exp#" app: no log lines (UDP,
-# card), no bench code (batteries, statistics, samplers), no profiling timers or ledger (README "Release builds").
+# card), no bench code (batteries, statistics, samplers), no profiling timers or ledger.
 # Off by default: every other build (the "Exp# diag" builds, kits, gates) keeps logging.
 option(OLIVE_RELEASE "release build: logging, bench code and profiling compiled out" OFF)
 if(OLIVE_RELEASE)
@@ -22,7 +22,7 @@ foreach(line ${OLIVE_LIST})
 endforeach()
 set(OLIVE_OPT "-O2" CACHE STRING "optimization level of the olive libraries (tools/build-wiiu.sh: OPT=-O3 for A/B kits)")
 set(OLIVE_CXX $<$<COMPILE_LANGUAGE:CXX>:${OLIVE_OPT} -fno-rtti -Wall>)
-set(CAFEGLSL_ROOT "/cafeglsl" CACHE PATH "CafeGLSL Wii U release (scratch/cafeglsl/wiiu-ppc, mounted by tools/build-wiiu.sh)")
+set(CAFEGLSL_ROOT "/opt/cafeglsl" CACHE PATH "CafeGLSL Wii U release (in the build image, docker/Dockerfile)")
 
 set(SF ${OLIVE_ROOT}/third_party/softfloat/source)
 file(GLOB SF_SRC ${SF}/*.c ${SF}/8086/*.c)
@@ -50,7 +50,7 @@ target_compile_options(olive_machine PRIVATE ${OLIVE_CXX})
 target_link_libraries(olive_machine PUBLIC olive_jit olive_gpu)
 
 # FFmpeg (libavcodec with the `bink` decoder, libavutil; LGPL 2.1+) for the native Bink path, when the build image has
-# it (tools/ffmpeg/image.sh: tools/build-wiiu.sh uses that image). Without it bink_native.cpp builds its stub.
+# it (docker/Dockerfile). Without it bink_native.cpp builds its stub.
 option(OLIVE_FFMPEG "native Bink video through FFmpeg when the libraries are found" ON)
 if(OLIVE_FFMPEG)
     find_library(OLIVE_AVCODEC_LIB avcodec)

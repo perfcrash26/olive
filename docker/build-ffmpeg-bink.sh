@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
-# Build a minimal static FFmpeg for olive and install it into $1 (inside the wut image; tools/ffmpeg/Dockerfile).
+# Build a minimal static FFmpeg for olive and install it into $1 (inside the build image: docker/Dockerfile).
 # Only libavcodec (the `bink` video decoder) and libavutil: no formats, filters, scalers, threads or programs.
-# The source tarball comes from the build context when present (tools/ffmpeg/image.sh copies a local one), else
+# The source tarball comes from the script's folder when present, else
 # from ffmpeg.org; either way its SHA-256 is checked.
 set -euo pipefail
 PREFIX="$1"
