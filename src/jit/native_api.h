@@ -1,8 +1,8 @@
 // The JIT's interface for native routines and API skips: guest code that the JIT recognizes (an entry address plus
 // its first 16 bytes) and replaces by host code. The JIT owns the mechanism and knows no title: the routines and
 // their tables live in src/hle (library natives: XDK / Bink code shared by the titles built with that library;
-// title natives: src/hle/titles/<title>.cpp), and the machine installs the running title's tables
-// (Jit::install_natives / install_api_skips, from src/hle/titles.h). docs/JIT.md "Natives and API skips".
+// title natives: src/titles/<title>/), and the machine installs the running title's tables
+// (Jit::install_natives / install_api_skips, from src/titles/title.h). docs/JIT.md "Natives and API skips".
 //
 // A native runs with the same results as the guest code, bit for bit (registers, lazy flags, x87 / MMX, XMM, MXCSR,
 // guest RAM), or refuses (returns 0) before changing anything: the compiled guest code then runs. NATIVE_NOT_EXACT
@@ -10,7 +10,6 @@
 #pragma once
 #include <stdint.h>
 
-#include "common/bink_api.h"
 #include "cpu/x86_cpu.h"
 
 namespace x86 {
@@ -26,7 +25,7 @@ enum : uint32_t {
     NATIVE_DEFAULT_OFF = 2,  // off unless its group or name is switched on (Jit::native_switch)
 };
 
-// one native routine. group: a dotted switch family ("halo", "halo.setrs", "mv.batch2", "bink"); switching a group
+// one native routine. group: a dotted switch family (e.g. "title", "title.sub", "bink"); switching a group
 // off also switches off the groups under it, switching one on (NATIVE_DEFAULT_OFF entries) needs the exact group or
 // the name. tree: guest code ranges {lo, hi, FNV-1a of the bytes} the routine stands for beyond its 16-byte
 // signature (a call tree): checked when a block is compiled, and the block depends on them (a rewrite drops it)
@@ -71,13 +70,7 @@ struct ApiSkipDesc {
 };
 constexpr unsigned API_SKIP_SLOTS = 16;  // apiskip bits 1 .. 1 << 15
 
-// what native bodies may use from the JIT (set by the frontend through Jit::native_env)
-struct NativeEnv {
-    bool dcbz = true;                       // whole destination lines with dcbz in the copy natives (marker nonativedcbz)
-    bool prefetch = false;                  // natives that can prefetch their lines at entry do (marker setvspf)
-    const olive::bink::Hooks *bink = nullptr;  // the native Bink decoder (marker binknative)
-};
-const NativeEnv &native_env();
+// what native bodies may use from the JIT
 int native_page_kind(uint32_t ram_off);                 // 0 plain RAM, 1 JIT code (refuse the store), 2 a write watch only
 void native_invalidate(uint32_t ram_off, uint32_t len);  // after a store to a watched page (as the compiled store path)
 

@@ -20,12 +20,14 @@ cost (draw caching, render targets kept on the GPU) and high-level graphics call
 |---|---|
 | `src/cpu/` | x86 decoder, interpreter, x87 / SSE (library olive_cpu) |
 | `src/jit/` | the x86 -> PowerPC JIT (olive_jit) |
-| `src/core/` | the emulated machine: memory, kernel HLE, scheduler, USB pads, file system, save states, gates (olive_core) |
-| `src/video/` | NV2A front end, software renderer, GX2 renderer, the GPU split (olive_video) |
-| `src/audio/` | APU and AC97 (built into olive_core until the device refactor) |
-| `src/olive.cmake` | the libraries; dependencies only one way: cpu <- jit <- core -> video |
+| `src/machine/` | the emulated machine: memory map, threads, scheduler, interrupts, save states (olive_machine) |
+| `src/kernel/` | the high-level-emulated kernel (olive_machine) |
+| `src/hw/` | emulated devices, one folder and public header each (`hw/device.h`): `nv2a/` (GPU, olive_gpu), `apu/`, `ac97/`, `usb/`, `smbus/`, `mcpx/` (olive_machine) |
+| `src/host/` | host services the devices use: `gx2/` and `sw/` renderers, `bink/` decoder (olive_gpu), `fs/` files |
+| `src/test/` | the gate runner (olive_machine) |
+| `src/olive.cmake` | the libraries; dependencies only one way: cpu <- jit <- machine -> gpu |
 | `src/sources.list` | the one source list (CMake and the host builds) |
-| `frontends/wiiu/` | the Wii U app (ProcUI, threads, pads, audio, batteries, statistics) |
+| `frontends/wiiu/` | the Wii U app: `app/` (threads, graphics, audio, pads, game loading, switches), `bench/` (batteries, reports, statistics, samplers) |
 | `frontends/wiiu_suite/` | the Wii U test suite (gates on the console and in Cemu) |
 | `frontends/wiiu_common/` | Wii U pad and audio code, the tile icon |
 | `frontends/host/` | PC tools: olive_run (run an XBE), olive_gate (the gate suite) |

@@ -1,8 +1,8 @@
-// Library natives, the MSVC C runtime of Halo's build: floor (0x19e7b). The routine sets the x87 control word to
+// Library natives, the MSVC C runtime of one build (src/titles/halo lists it): floor (0x19e7b). The routine sets the x87 control word to
 // [0x1f2840] (round down) through _controlfp (0x1ec1f), rounds with frndint (0x1eaba), compares the result with the
 // argument (inexact: the precision-exception check) and restores the caller's control word: 81 guest instructions
-// (83 when inexact) over 7 blocks and 5 short x87 runs, two control-word switches. Halo's screen-tile query after
-// the Cortana scene calls it ~17 k times a frame (kit rcf2: 6.1 M calls a pass, ~20 % of the guest instructions).
+// (83 when inexact) over 7 blocks and 5 short x87 runs, two control-word switches. One game's screen-tile query in a
+// cut scene calls it ~17 k times a frame (kit rcf2: 6.1 M calls a pass, ~20 % of the guest instructions).
 // Exact: every register, flag record, x87 register / tag / TOP / status / control word / last-instruction pointer
 // and every stack word is left as the guest code leaves it (nativecheck compares it with the interpreter).
 #include "hle/native_util.h"

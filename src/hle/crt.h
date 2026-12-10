@@ -1,4 +1,4 @@
-// Library natives, the MSVC C runtime (crt_msvc.cpp; Halo's build)
+// Library natives, the MSVC C runtime (crt_msvc.cpp; the build src/titles/halo lists)
 #pragma once
 #include "jit/native_api.h"
 

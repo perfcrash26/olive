@@ -7,7 +7,7 @@
 #include <vector>
 
 #include "jit/jit.h"
-#include "jit/x87_fast.h"
+#include "jit/x87/fast.h"
 #include "../replay/replay.h"
 
 static x86::jit::Jit g_jit;

@@ -1,3 +1,4 @@
+// Cached-memory copies on Espresso (common/fastcopy.h): dcbz each whole destination line, then 8- or 4-byte moves
 #include "common/fastcopy.h"
 
 namespace olive {

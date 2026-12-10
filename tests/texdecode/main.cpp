@@ -7,7 +7,7 @@
 
 #include <vector>
 
-#include "video/nv2a.h"
+#include "hw/nv2a/nv2a.h"
 
 int main()
 {

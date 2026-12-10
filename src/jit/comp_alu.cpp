@@ -1,5 +1,23 @@
 // Compiler: interpreter fallbacks, string ops, integer ALU
-#include "jit/jit_internal.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <algorithm>
+#include <map>
+
+#include "common/log.h"
+#include "cpu/x86_decode.h"
+#include "cpu/x86_interp.h"
+#include "jit/compiler.h"
+#include "jit/emit_exits.h"
+#include "jit/emit_flags.h"
+#include "jit/emit_mem.h"
+#include "jit/helpers.h"
+#include "jit/jit_prof.h"
+#include "jit/x87/fast.h"
 
 namespace x86 {
 namespace jit {
@@ -16,16 +34,16 @@ void Compiler::fallback(const Item &it)
 }
 
 // movs / stos (8/32-bit, 32-bit addressing): short copies inline, else the string helper.
-// S1 short path (marker noshortstr): DF clear, 1..256 bytes, both ranges plain RAM, no code / watch on the
+// S1 short path: DF clear, 1..256 bytes, both ranges plain RAM, no code / watch on the
 // destination pages: an element loop here, forward, each element read then written as on x86 (so overlaps match).
-// MvC2: ~120k rep movs / stos a second, 98 % under 256 bytes, ~260 cycles each through h_string (STRHIST).
+// Measured: ~120k rep movs / stos a second, 98 % under 256 bytes, ~260 cycles each through h_string (STRHIST).
 void Compiler::string_op(const Item &it)
 {
     const unsigned size = (it.in.op & 1) ? it.in.opsize : 1;
     const bool movs = it.in.op == 0xA4 || it.in.op == 0xA5, rep = it.in.rep == 0xF3;
     std::vector<uint32_t *> slow;
     uint32_t *done = nullptr;
-    if (j.short_string && (size == 1 || size == 4) && j.ram_guest_ == 0 && !j.excl_pages_ && !j.views_ && !j.profile) {
+    if ((size == 1 || size == 4) && j.ram_guest_ == 0 && !j.excl_pages_ && !j.views_ && !j.profile) {
         const u32 me = 31 - ram_bits, sh = size == 4 ? 2 : 0;
         ppc_lwz(R0, RCPU, OFF_EFLAGS);
         ppc_andi(R0, R0, 0x400);  // DF
@@ -123,7 +141,7 @@ bool Compiler::alu(unsigned op, unsigned size, const Insn &in, int form, uint32_
     if (size == 4 && !dst_mem && writes && !carry && (form == 2 || form == 3) && !flags_live(F_ARITH)) {
         // register op= immediate, flags dead: one instruction when the immediate fits
         const int32_t si = op == 5 ? -(int32_t)imm : (int32_t)imm;
-        u32 d = get(dreg0);
+        u32 d = HR(dreg0);
         if ((op == 0 || op == 5) && si >= -32768 && si < 32768) { ppc_addi(def(dreg0), d, (u32)si); return true; }
         if (op == 1 && imm < 0x10000) { ppc_ori(def(dreg0), d, imm); return true; }
         if (op == 6 && imm < 0x10000) { ppc_xori(def(dreg0), d, imm); return true; }
@@ -132,7 +150,7 @@ bool Compiler::alu(unsigned op, unsigned size, const Insn &in, int form, uint32_
     // source operand -> bv
     u32 a, bv;
     auto rdreg = [&](unsigned r, u32 tmp) -> u32 {
-        if (size == 4) return get(r);
+        if (size == 4) return HR(r);
         if (size == 2) get16(r, tmp); else get8(r, tmp);
         return tmp;
     };
@@ -148,7 +166,7 @@ bool Compiler::alu(unsigned op, unsigned size, const Insn &in, int form, uint32_
     unsigned dreg = form == 3 ? 0 : form == 1 ? in.reg : in.rm;
     // fast case: 32-bit register destination, flags dead: operate in place (immediates fitting 16 bits inline)
     if (size == 4 && !dst_mem && writes && !carry && !flags_live(F_ARITH)) {
-        u32 d = get(dreg);
+        u32 d = HR(dreg);
         switch (op) {
         case 0: ppc_addx(def(dreg), d, bv, 0, 0); break;
         case 1: ppc_orx(def(dreg), d, bv, 0); break;

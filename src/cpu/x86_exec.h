@@ -294,6 +294,21 @@ struct Exec {
     void jump(uint32_t target) { next = in.opsize == 2 ? (target & 0xFFFF) : target; }
 
     void run();
+    // run's longer opcode groups (x86_interp.cpp, always inlined into run)
+    void alu_block(unsigned o, unsigned sz);
+    void daa_das(unsigned o);
+    void aaa_aas(unsigned o);
+    void aam();
+    void aad();
+    void imul_imm(unsigned o, unsigned sz);
+    void grp1_imm(unsigned o, unsigned sz);
+    void xchg_rm(unsigned o, unsigned sz);
+    void grp2(unsigned o, unsigned sz);
+    void enter(unsigned sz);
+    void leave(unsigned sz);
+    void port_in(unsigned o, unsigned sz);
+    void port_out(unsigned o, unsigned sz);
+    void grp45(unsigned o, unsigned sz);
     void string_op();
     void grp3(unsigned size);
     void group_0f();

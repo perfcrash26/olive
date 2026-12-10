@@ -1,3 +1,5 @@
+// x86 interpreter, integer part (Exec in x86_exec.h): one-byte and 0F opcodes, string ops, groups 3 / 4 / 5, and the
+// entry points exec / step. x87: x86_x87.cpp; MMX / SSE: x86_sse.cpp
 #include "cpu/x86_exec.h"
 
 namespace x86 {
@@ -322,15 +324,11 @@ void Exec::group_0f()
     fault(Fault::UNIMPL);  // system ops, x87/MMX/SSE: later in M1
 }
 
-void Exec::run()
-{
-    const unsigned o = in.op;
-    const unsigned sz = in.opsize;
-    if (o >= 0x100) { group_0f(); return; }
-    if (o >= 0xD8 && o <= 0xDF) { x87(); return; }
+// ---- Exec::run's longer opcode groups, inlined into it (the interpreter's hot dispatch keeps one frame)
 
-    // group-1 style ALU block 00-3F
-    if (o < 0x40 && (o & 7) < 6) {
+// 00-3F, columns 0-5: add / or / adc / sbb / and / sub / xor / cmp as r/m,reg  reg,r/m  al/eax,imm
+__attribute__((always_inline)) inline void Exec::alu_block(unsigned o, unsigned sz)
+{
         unsigned op = o >> 3;
         switch (o & 7) {
         case 0: case 1: {  // r/m, reg
@@ -357,7 +355,199 @@ void Exec::run()
             return;
         }
         }
+}
+
+// 27 / 2F: daa / das (BCD adjust)
+__attribute__((always_inline)) inline void Exec::daa_das(unsigned o)
+{
+    uint32_t al = c.r[EAX] & 0xFF, old_al = al;
+    bool old_cf = flag(F_CF), cf = false, af = flag(F_AF);
+    if ((al & 0xF) > 9 || af) {
+        cf = old_cf || (o == 0x27 ? al + 6 > 0xFF : al < 6);
+        al = (o == 0x27 ? al + 6 : al - 6) & 0xFF;
+        af = true;
+    } else {
+        af = false;
     }
+    if (old_al > 0x99 || old_cf) { al = (o == 0x27 ? al + 0x60 : al - 0x60) & 0xFF; cf = true; }
+    set(1, EAX, al);
+    setf(F_ARITH, (cf ? F_CF : 0) | (af ? F_AF : 0) | szp(al, 1));
+    undef(F_OF);
+    return;
+}
+
+// 37 / 3F: aaa / aas (BCD adjust)
+__attribute__((always_inline)) inline void Exec::aaa_aas(unsigned o)
+{
+    bool adj = (c.r[EAX] & 0xF) > 9 || flag(F_AF);
+    if (adj) {
+        uint32_t ax = c.r[EAX] & 0xFFFF;
+        ax = o == 0x37 ? ax + 0x106 : ax - 0x106;  // AX-6 borrows into AH, then AH-1
+        set(2, EAX, ax);
+    }
+    set(1, EAX, c.r[EAX] & 0xF);
+    setf(F_CF | F_AF, adj ? F_CF | F_AF : 0);
+    undef(F_OF | F_SF | F_ZF | F_PF);
+    return;
+}
+
+// D4: aam (BCD adjust)
+__attribute__((always_inline)) inline void Exec::aam()
+{
+    if ((in.imm & 0xFF) == 0) { fault(Fault::DE); return; }
+    uint32_t al = c.r[EAX] & 0xFF;
+    set(2, EAX, ((al / in.imm) << 8) | (al % in.imm));
+    setf(F_ARITH, szp(c.r[EAX] & 0xFF, 1));
+    undef(F_OF | F_AF | F_CF);
+    return;
+}
+
+// D5: aad (BCD adjust)
+__attribute__((always_inline)) inline void Exec::aad()
+{
+    uint32_t al = (c.r[EAX] + ((c.r[EAX] >> 8) & 0xFF) * in.imm) & 0xFF;
+    set(2, EAX, al);
+    setf(F_ARITH, szp(al, 1));
+    undef(F_OF | F_AF | F_CF);
+    return;
+}
+
+// 69 / 6B: imul reg, r/m, imm (signed, 32-bit result; CF = OF = the product did not fit)
+__attribute__((always_inline)) inline void Exec::imul_imm(unsigned o, unsigned sz)
+{
+        uint32_t v = rm_rd(sz);
+        if (faulted()) return;
+        uint32_t imm = o == 0x6B ? sext(in.imm, 1) : in.imm;
+        int64_t p = (int64_t)(int32_t)sext(v, sz) * (int64_t)(int32_t)sext(imm, sz);
+        uint32_t lo = (uint32_t)p & size_mask(sz);
+        set(sz, in.reg, lo);
+        bool ovf = (int64_t)(int32_t)sext(lo, sz) != p;
+        setf(F_CF | F_OF | F_SF | F_ZF | F_AF | F_PF, ovf ? F_CF | F_OF : 0);  // SF ZF AF PF undefined: cleared (the JIT does the same)
+        undef(F_SF | F_ZF | F_AF | F_PF);
+        return;
+}
+
+// 80-83: group 1, r/m op imm
+__attribute__((always_inline)) inline void Exec::grp1_imm(unsigned o, unsigned sz)
+{
+        unsigned s = o == 0x81 || o == 0x83 ? sz : 1;
+        uint32_t imm = o == 0x83 ? sext(in.imm, 1) : in.imm;
+        uint32_t addr = in.mod == 3 ? 0 : ea();
+        uint32_t a = in.mod == 3 ? get(s, in.rm) : rd(addr, s);
+        if (faulted()) return;
+        uint32_t res = alu(in.reg, a, imm, s);
+        if (in.reg != 7) { if (in.mod == 3) set(s, in.rm, res); else wr(addr, s, res); }
+        return;
+}
+
+// 86 / 87: xchg r/m, reg
+__attribute__((always_inline)) inline void Exec::xchg_rm(unsigned o, unsigned sz)
+{
+        unsigned s = o == 0x87 ? sz : 1;
+        uint32_t a = rm_rd(s);
+        if (faulted()) return;
+        uint32_t b = get(s, in.reg);
+        rm_wr(s, b);
+        if (!faulted()) set(s, in.reg, a);
+        return;
+}
+
+// C0 / C1 / D0-D3: group 2 shifts and rotates by imm, 1 or CL
+__attribute__((always_inline)) inline void Exec::grp2(unsigned o, unsigned sz)
+{
+        unsigned s = (o & 1) ? sz : 1;
+        unsigned cnt = o <= 0xC1 ? in.imm : o <= 0xD1 ? 1 : (c.r[ECX] & 0xFF);
+        uint32_t addr = in.mod == 3 ? 0 : ea();
+        uint32_t v = in.mod == 3 ? get(s, in.rm) : rd(addr, s);
+        if (faulted()) return;
+        if ((cnt & 0x1F) == 0) return;
+        uint32_t res = shift(in.reg, v, cnt, s);
+        if (in.mod == 3) set(s, in.rm, res);
+        else wr(addr, s, res);
+        return;
+}
+
+// C8: enter (nesting level: the outer frame pointers copied)
+__attribute__((always_inline)) inline void Exec::enter(unsigned sz)
+{
+        unsigned level = in.imm2 & 31;
+        push(sz, get(sz, EBP));
+        uint32_t frame = c.r[ESP];
+        if (level) {
+            uint32_t bp = c.r[EBP];
+            for (unsigned l = 1; l < level; l++) {
+                bp -= sz;
+                push(sz, rd(c.segbase[SS] + bp, sz));
+            }
+            push(sz, frame);
+        }
+        if (faulted()) return;
+        set(sz, EBP, frame);
+        c.r[ESP] -= in.imm;
+        return;
+}
+
+// C9: leave
+__attribute__((always_inline)) inline void Exec::leave(unsigned sz)
+{
+        uint32_t sp = c.r[EBP];
+        uint32_t v = rd(c.segbase[SS] + sp, sz);
+        if (faulted()) return;
+        c.r[ESP] = sp + sz;
+        set(sz, EBP, v);
+        return;
+}
+
+// E4 / E5 / EC / ED: in, through the machine's port handler
+__attribute__((always_inline)) inline void Exec::port_in(unsigned o, unsigned sz)
+{
+    unsigned s = (o & 1) ? sz : 1;
+    uint16_t port = o < 0xEC ? (uint16_t)in.imm : (uint16_t)c.r[EDX];
+    if (!c.io_in) { fault(Fault::UNIMPL); return; }
+    set(s, EAX, c.io_in(&c, port, (int)s));
+    return;
+}
+
+// E6 / E7 / EE / EF: out, through the machine's port handler
+__attribute__((always_inline)) inline void Exec::port_out(unsigned o, unsigned sz)
+{
+    unsigned s = (o & 1) ? sz : 1;
+    uint16_t port = o < 0xEE ? (uint16_t)in.imm : (uint16_t)c.r[EDX];
+    if (!c.io_out) { fault(Fault::UNIMPL); return; }
+    c.io_out(&c, port, (int)s, get(s, EAX));
+    return;
+}
+
+// FE / FF: group 4 / 5: inc / dec r/m, call / jmp / push r/m (far forms unimplemented)
+__attribute__((always_inline)) inline void Exec::grp45(unsigned o, unsigned sz)
+{
+        unsigned s = o == 0xFE ? 1 : sz;
+        if (o == 0xFE && in.reg > 1) { fault(Fault::UD); return; }
+        switch (in.reg) {
+        case 0: case 1: {
+            uint32_t addr = in.mod == 3 ? 0 : ea();
+            uint32_t v = in.mod == 3 ? get(s, in.rm) : rd(addr, s);
+            if (faulted()) return;
+            uint32_t res = incdec(in.reg == 1, v, s);
+            if (in.mod == 3) set(s, in.rm, res); else wr(addr, s, res);
+            return;
+        }
+        case 2: { uint32_t t = rm_rd(sz); if (faulted()) return; push(sz, next); if (!faulted()) jump(t); return; }
+        case 4: { uint32_t t = rm_rd(sz); if (!faulted()) jump(t); return; }
+        case 6: { uint32_t v = rm_rd(sz); if (!faulted()) push(sz, v); return; }
+        default: fault(in.reg == 7 ? Fault::UD : Fault::UNIMPL); return;  // far call/jmp
+        }
+}
+
+void Exec::run()
+{
+    const unsigned o = in.op;
+    const unsigned sz = in.opsize;
+    if (o >= 0x100) { group_0f(); return; }
+    if (o >= 0xD8 && o <= 0xDF) { x87(); return; }
+
+    // group-1 style ALU block 00-3F
+    if (o < 0x40 && (o & 7) < 6) { alu_block(o, sz); return; }
     if (o >= 0x40 && o <= 0x4F) { set(sz, o & 7, incdec(o >= 0x48, get(sz, o & 7), sz)); return; }
     if (o >= 0x50 && o <= 0x57) { push(sz, get(sz, o & 7)); return; }  // push esp pushes the old value
     if (o >= 0x58 && o <= 0x5F) { uint32_t v = pop(sz); if (!faulted()) set(sz, o & 7, v); return; }
@@ -370,34 +560,8 @@ void Exec::run()
     switch (o) {
     case 0x06: case 0x0E: case 0x16: case 0x1E: push(sz, c.sel[o >> 3]); return;
     case 0x07: case 0x17: case 0x1F: { uint32_t v = pop(sz); if (!faulted()) c.sel[o >> 3] = (uint16_t)v; return; }
-    case 0x27: case 0x2F: {  // daa / das
-        uint32_t al = c.r[EAX] & 0xFF, old_al = al;
-        bool old_cf = flag(F_CF), cf = false, af = flag(F_AF);
-        if ((al & 0xF) > 9 || af) {
-            cf = old_cf || (o == 0x27 ? al + 6 > 0xFF : al < 6);
-            al = (o == 0x27 ? al + 6 : al - 6) & 0xFF;
-            af = true;
-        } else {
-            af = false;
-        }
-        if (old_al > 0x99 || old_cf) { al = (o == 0x27 ? al + 0x60 : al - 0x60) & 0xFF; cf = true; }
-        set(1, EAX, al);
-        setf(F_ARITH, (cf ? F_CF : 0) | (af ? F_AF : 0) | szp(al, 1));
-        undef(F_OF);
-        return;
-    }
-    case 0x37: case 0x3F: {  // aaa / aas
-        bool adj = (c.r[EAX] & 0xF) > 9 || flag(F_AF);
-        if (adj) {
-            uint32_t ax = c.r[EAX] & 0xFFFF;
-            ax = o == 0x37 ? ax + 0x106 : ax - 0x106;  // AX-6 borrows into AH, then AH-1
-            set(2, EAX, ax);
-        }
-        set(1, EAX, c.r[EAX] & 0xF);
-        setf(F_CF | F_AF, adj ? F_CF | F_AF : 0);
-        undef(F_OF | F_SF | F_ZF | F_PF);
-        return;
-    }
+    case 0x27: case 0x2F: daa_das(o); return;
+    case 0x37: case 0x3F: aaa_aas(o); return;
     case 0x60: {  // pusha
         uint32_t t = c.r[ESP];
         for (unsigned n = 0; n < 8; n++) push(sz, n == ESP ? t : get(sz, n));
@@ -412,43 +576,15 @@ void Exec::run()
     }
     case 0x68: push(sz, in.imm); return;
     case 0x6A: push(sz, sext(in.imm, 1)); return;
-    case 0x69: case 0x6B: {
-        uint32_t v = rm_rd(sz);
-        if (faulted()) return;
-        uint32_t imm = o == 0x6B ? sext(in.imm, 1) : in.imm;
-        int64_t p = (int64_t)(int32_t)sext(v, sz) * (int64_t)(int32_t)sext(imm, sz);
-        uint32_t lo = (uint32_t)p & size_mask(sz);
-        set(sz, in.reg, lo);
-        bool ovf = (int64_t)(int32_t)sext(lo, sz) != p;
-        setf(F_CF | F_OF | F_SF | F_ZF | F_AF | F_PF, ovf ? F_CF | F_OF : 0);  // SF ZF AF PF undefined: cleared (the JIT does the same)
-        undef(F_SF | F_ZF | F_AF | F_PF);
-        return;
-    }
-    case 0x80: case 0x81: case 0x82: case 0x83: {
-        unsigned s = o == 0x81 || o == 0x83 ? sz : 1;
-        uint32_t imm = o == 0x83 ? sext(in.imm, 1) : in.imm;
-        uint32_t addr = in.mod == 3 ? 0 : ea();
-        uint32_t a = in.mod == 3 ? get(s, in.rm) : rd(addr, s);
-        if (faulted()) return;
-        uint32_t res = alu(in.reg, a, imm, s);
-        if (in.reg != 7) { if (in.mod == 3) set(s, in.rm, res); else wr(addr, s, res); }
-        return;
-    }
+    case 0x69: case 0x6B: imul_imm(o, sz); return;
+    case 0x80: case 0x81: case 0x82: case 0x83: grp1_imm(o, sz); return;
     case 0x84: case 0x85: {
         unsigned s = o == 0x85 ? sz : 1;
         uint32_t a = rm_rd(s);
         if (!faulted()) alu(4, a, get(s, in.reg), s);
         return;
     }
-    case 0x86: case 0x87: {
-        unsigned s = o == 0x87 ? sz : 1;
-        uint32_t a = rm_rd(s);
-        if (faulted()) return;
-        uint32_t b = get(s, in.reg);
-        rm_wr(s, b);
-        if (!faulted()) set(s, in.reg, a);
-        return;
-    }
+    case 0x86: case 0x87: xchg_rm(o, sz); return;
     case 0x88: rm_wr(1, get(1, in.reg)); return;
     case 0x89: rm_wr(sz, get(sz, in.reg)); return;
     case 0x8A: { uint32_t v = rm_rd(1); if (!faulted()) set(1, in.reg, v); return; }
@@ -504,18 +640,7 @@ void Exec::run()
     }
     case 0xA8: alu(4, c.r[EAX], in.imm, 1); return;
     case 0xA9: alu(4, c.r[EAX], in.imm, sz); return;
-    case 0xC0: case 0xC1: case 0xD0: case 0xD1: case 0xD2: case 0xD3: {
-        unsigned s = (o & 1) ? sz : 1;
-        unsigned cnt = o <= 0xC1 ? in.imm : o <= 0xD1 ? 1 : (c.r[ECX] & 0xFF);
-        uint32_t addr = in.mod == 3 ? 0 : ea();
-        uint32_t v = in.mod == 3 ? get(s, in.rm) : rd(addr, s);
-        if (faulted()) return;
-        if ((cnt & 0x1F) == 0) return;
-        uint32_t res = shift(in.reg, v, cnt, s);
-        if (in.mod == 3) set(s, in.rm, res);
-        else wr(addr, s, res);
-        return;
-    }
+    case 0xC0: case 0xC1: case 0xD0: case 0xD1: case 0xD2: case 0xD3: grp2(o, sz); return;
     case 0xC2: case 0xC3: {
         uint32_t t = pop(sz);
         if (faulted()) return;
@@ -534,49 +659,13 @@ void Exec::run()
     }
     case 0xC6: if (in.reg) { fault(Fault::UD); return; } rm_wr(1, in.imm); return;
     case 0xC7: if (in.reg) { fault(Fault::UD); return; } rm_wr(sz, in.imm); return;
-    case 0xC8: {  // enter
-        unsigned level = in.imm2 & 31;
-        push(sz, get(sz, EBP));
-        uint32_t frame = c.r[ESP];
-        if (level) {
-            uint32_t bp = c.r[EBP];
-            for (unsigned l = 1; l < level; l++) {
-                bp -= sz;
-                push(sz, rd(c.segbase[SS] + bp, sz));
-            }
-            push(sz, frame);
-        }
-        if (faulted()) return;
-        set(sz, EBP, frame);
-        c.r[ESP] -= in.imm;
-        return;
-    }
-    case 0xC9: {  // leave
-        uint32_t sp = c.r[EBP];
-        uint32_t v = rd(c.segbase[SS] + sp, sz);
-        if (faulted()) return;
-        c.r[ESP] = sp + sz;
-        set(sz, EBP, v);
-        return;
-    }
+    case 0xC8: enter(sz); return;
+    case 0xC9: leave(sz); return;
     case 0xCC: fault(Fault::BP); return;
     case 0xCD: c.int_no = (uint8_t)in.imm; fault(Fault::INT); return;
     case 0xCE: if (flag(F_OF)) { c.int_no = 4; fault(Fault::INT); } return;
-    case 0xD4: {  // aam
-        if ((in.imm & 0xFF) == 0) { fault(Fault::DE); return; }
-        uint32_t al = c.r[EAX] & 0xFF;
-        set(2, EAX, ((al / in.imm) << 8) | (al % in.imm));
-        setf(F_ARITH, szp(c.r[EAX] & 0xFF, 1));
-        undef(F_OF | F_AF | F_CF);
-        return;
-    }
-    case 0xD5: {  // aad
-        uint32_t al = (c.r[EAX] + ((c.r[EAX] >> 8) & 0xFF) * in.imm) & 0xFF;
-        set(2, EAX, al);
-        setf(F_ARITH, szp(al, 1));
-        undef(F_OF | F_AF | F_CF);
-        return;
-    }
+    case 0xD4: aam(); return;
+    case 0xD5: aad(); return;
     case 0xD6: set(1, EAX, flag(F_CF) ? 0xFF : 0); return;  // salc
     case 0xD7: {  // xlat
         uint32_t off = (in.adsize == 2 ? c.r[EBX] & 0xFFFF : c.r[EBX]) + (c.r[EAX] & 0xFF);
@@ -593,20 +682,8 @@ void Exec::run()
         return;
     }
     case 0xE3: if ((in.adsize == 2 ? c.r[ECX] & 0xFFFF : c.r[ECX]) == 0) jump(next + sext(in.imm, 1)); return;
-    case 0xE4: case 0xE5: case 0xEC: case 0xED: {
-        unsigned s = (o & 1) ? sz : 1;
-        uint16_t port = o < 0xEC ? (uint16_t)in.imm : (uint16_t)c.r[EDX];
-        if (!c.io_in) { fault(Fault::UNIMPL); return; }
-        set(s, EAX, c.io_in(&c, port, (int)s));
-        return;
-    }
-    case 0xE6: case 0xE7: case 0xEE: case 0xEF: {
-        unsigned s = (o & 1) ? sz : 1;
-        uint16_t port = o < 0xEE ? (uint16_t)in.imm : (uint16_t)c.r[EDX];
-        if (!c.io_out) { fault(Fault::UNIMPL); return; }
-        c.io_out(&c, port, (int)s, get(s, EAX));
-        return;
-    }
+    case 0xE4: case 0xE5: case 0xEC: case 0xED: port_in(o, sz); return;
+    case 0xE6: case 0xE7: case 0xEE: case 0xEF: port_out(o, sz); return;
     case 0xE8: push(sz, next); if (!faulted()) jump(next + in.imm); return;
     case 0xE9: jump(next + in.imm); return;
     case 0xEB: jump(next + sext(in.imm, 1)); return;
@@ -620,24 +697,7 @@ void Exec::run()
     case 0xFB: c.eflags |= F_IF; return;
     case 0xFC: c.eflags &= ~F_DF; return;
     case 0xFD: c.eflags |= F_DF; return;
-    case 0xFE: case 0xFF: {
-        unsigned s = o == 0xFE ? 1 : sz;
-        if (o == 0xFE && in.reg > 1) { fault(Fault::UD); return; }
-        switch (in.reg) {
-        case 0: case 1: {
-            uint32_t addr = in.mod == 3 ? 0 : ea();
-            uint32_t v = in.mod == 3 ? get(s, in.rm) : rd(addr, s);
-            if (faulted()) return;
-            uint32_t res = incdec(in.reg == 1, v, s);
-            if (in.mod == 3) set(s, in.rm, res); else wr(addr, s, res);
-            return;
-        }
-        case 2: { uint32_t t = rm_rd(sz); if (faulted()) return; push(sz, next); if (!faulted()) jump(t); return; }
-        case 4: { uint32_t t = rm_rd(sz); if (!faulted()) jump(t); return; }
-        case 6: { uint32_t v = rm_rd(sz); if (!faulted()) push(sz, v); return; }
-        default: fault(in.reg == 7 ? Fault::UD : Fault::UNIMPL); return;  // far call/jmp
-        }
-    }
+    case 0xFE: case 0xFF: grp45(o, sz); return;
     }
     fault(Fault::UNIMPL);  // x87 (D8-DF), far transfers, iret, bound, arpl, ins/outs: later
 }

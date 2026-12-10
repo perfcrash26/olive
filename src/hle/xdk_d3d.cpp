@@ -1,5 +1,5 @@
-// Library natives, Direct3D / D3DX of XDK 5028 (MvC2's build: matmul4, svsc4, transpose4) and of Halo's XDK (the
-// 64-byte copy loop). The bodies read the library's data at the addresses of the build they were written for (the
+// Library natives, Direct3D / D3DX of XDK 5028 (matmul4, svsc4, transpose4; src/titles/mvc2) and of another XDK build
+// (the 64-byte copy loop; src/titles/halo). The bodies read the library's data at the addresses of the build they were written for (the
 // title profiles list them with those builds' entry addresses).
 #include "hle/native_util.h"
 #include "hle/xdk.h"
@@ -10,7 +10,7 @@ namespace x86 {
 namespace hle {
 using namespace x86::jit;
 
-// D3DX-style 4x4 multiply, stdcall (pOut, pM1, pM2), SSE (MvC2 0x2127a7): row i = ((a0 B0 + a1 B1) + a2 B2) + a3 B3
+// D3DX-style 4x4 multiply, stdcall (pOut, pM1, pM2), SSE (XDK 5028): row i = ((a0 B0 + a1 B1) + a2 B2) + a3 B3
 __attribute__((optimize("fp-contract=off"))) uint32_t native_matmul4(Cpu &c, uint32_t budget)
 {
     (void)budget;
@@ -75,7 +75,7 @@ __attribute__((optimize("fp-contract=off"))) uint32_t native_matmul4(Cpu &c, uin
 #endif
 }
 
-// D3D SetVertexShaderConstant4 (MvC2 XDK 5028, 0x287cc0; fastcall ecx = first register, edx = 4 vec4): CONSTANT_LOAD
+// D3D SetVertexShaderConstant4 (XDK 5028; fastcall ecx = first register, edx = 4 vec4): CONSTANT_LOAD
 // and a 16-word TRANSFORM_CONSTANT method into the push buffer, the vec4s into the device's shadow table, through
 // mm0-mm7 (emms at the end); 36 instructions. Refused when the push buffer is full (the guest's make-space call)
 uint32_t native_svsc4(Cpu &c, uint32_t budget)
@@ -106,7 +106,7 @@ uint32_t native_svsc4(Cpu &c, uint32_t budget)
     return 36;
 }
 
-// D3D internal 4x4 transpose into the push buffer (MvC2 0x2890c0; stdcall dst, header, src): dst[0] = header,
+// D3D internal 4x4 transpose into the push buffer (XDK 5028; stdcall dst, header, src): dst[0] = header,
 // dst[1 + 4 c + r] = src[4 r + c], load / store pairs in the guest's order (overlap behaves the same); 37 instructions
 uint32_t native_transpose4(Cpu &c, uint32_t budget)
 {
@@ -131,7 +131,7 @@ uint32_t native_transpose4(Cpu &c, uint32_t budget)
     return 37;
 }
 
-// N6 / O7: Halo's D3D 64-byte copy loop (0x184420: prefetchnta x2, movq mm0-7 <- [esi], movntq [edi] <- mm0-7, esi += 64,
+// N6 / O7: D3D's 64-byte copy loop (the other XDK build: prefetchnta x2, movq mm0-7 <- [esi], movntq [edi] <- mm0-7, esi += 64,
 // edi += 64, --ecx, jne; 24 instructions a pass). Whole stretches of passes as one dcbz line copy when source and
 // destination do not overlap (else pass by pass, each pass loads all 64 bytes before storing, as the guest); stops
 // at a pass boundary (state as at the head) on the budget or a failed check. Exit 0x184471: mm0-7 = the last 64

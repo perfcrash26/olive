@@ -15,8 +15,8 @@
 #include <vector>
 
 #include "jit/jit.h"
-#include "jit/jit_internal.h"
-#include "jit/x87_fast.h"
+#include "jit/x86_facts.h"
+#include "jit/x87/fast.h"
 #include "cpu/x86_decode.h"
 #include "cpu/x86_interp.h"
 
@@ -174,7 +174,7 @@ int main(int argc, char **argv)
                                           {0xD9, 0xC9}, {0xDD, 0xD9}, {0xD9, 0xE0}, {0xD8, 0xD9}, {0xDF, 0xE0}};
         for (auto &r : regs) leans.push_back({r[0], r[1]});
     }
-    // OLIVE_FUZZ_IDIOM=1 (with X87): 2 picks in 8 are the x87 compare idiom (H1, Jit::cmp_follow): a compare (fcom / fcomp
+    // OLIVE_FUZZ_IDIOM=1 (with X87): 2 picks in 8 are the x87 compare idiom (H1, Jit::cmp_follow_mode): a compare (fcom / fcomp
     // m32 / m64 / st(i), fcompp, fucom(p) st(i), fucompp, ficom(p) m16 / m32, ftst; some on equal operands), sometimes an
     // integer instruction, FNSTSW AX, then TEST AH, mask (0x01 0x04 0x05 0x40 0x41 0x44 0x45, sometimes any) with jp / jnp /
     // je / jne (sometimes any jcc) over a short arm or with setcc, or SAHF with a jcc; OLIVE_JIT_CMPFOLLOW 2 / 3 make the
@@ -667,7 +667,6 @@ int main(int argc, char **argv)
         printf("FUZZ mmx: %llu MMX items emitted, %llu interpreter runs (slow paths and fallbacks)\n", em, fb);
     }
     printf("FUZZ cond: %zu 16 / 8-bit forms in the pool\n", c16s.size());
-    printf("FUZZ x87 live: syncs with live values %u, check mismatches %u\n", x86::jit::g_x87_live_syncs, x86::jit::g_x87_check_bad);
     printf("FUZZ G6: %llu flag records kept across stores, %llu store exits in the slow path\n", (unsigned long long)jit.stats.rec_kept,
            (unsigned long long)jit.stats.inval_moved);
     printf("FUZZ H1: %llu side jccs compiled, %llu probing blocks, decisions taken %llu fall-through %llu neither %llu (%zu idiom forms)\n",

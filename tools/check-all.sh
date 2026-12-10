@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The whole gate set for a cleanup step (scratch/olive-cleanup-plan.md: behaviour-neutral, bit for bit):
 #   tools/check-all.sh [quick]
-# texdecode, APU, PPC encodings, PC gates, PPC replay / fuzz / gates (JIT), the Cemu MvC2 check (display + audio hash,
+# settings and title-name checks, texdecode, APU, PPC encodings, PC gates, PPC replay / fuzz / gates (JIT), the Cemu MvC2 check (display + audio hash,
 # no JIT code-cache flushes), the Cemu suite (JIT).
 # quick: skips the Cemu suite. Prints one summary line per gate and PASS / FAIL at the end.
 set -uo pipefail
@@ -14,6 +14,8 @@ check() { if echo "$2" | grep -qE "$3"; then row "$1" "ok   $(echo "$2" | tail -
 
 out=$(tools/check-settings.sh 2>&1 | tail -1)
 check "settings" "$out" "SETTINGS .*: ok"
+out=$(tools/check-titles.sh 2>&1 | tail -1)  # no title names outside src/titles
+check "titles" "$out" "TITLES .*: ok"
 out=$(tests/texdecode/run.sh 2>&1 | grep -E "^texdecode:")
 check "texdecode" "$out" ", 0 differ: PASS"
 out=$(tests/apu/run.sh 2>&1 | tail -1)

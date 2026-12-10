@@ -1,8 +1,8 @@
-// Host test of src/video/bink_native.cpp (tests/bink/run.sh): plays a .bik through the hooks the natives call (expand,
+// Host test of src/host/bink/bink_native.cpp (tests/bink/run.sh): plays a .bik through the hooks the natives call (expand,
 // then copy, frame by frame, as Halo's BinkDoFrame / BinkCopyToBuffer do) and writes PPM frames. The YUV tables are
 // built the way Halo's Bink builds them (0x1bbb50: entry i = trunc((i - 128) * k / 32768), words duplicated).
 //   bink_host <file.bik> <frames> <outdir> [frame,frame,...]
-#include "video/bink_native.h"
+#include "host/bink/bink_native.h"
 
 #include <chrono>
 #include <cstdio>

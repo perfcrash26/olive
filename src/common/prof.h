@@ -1,4 +1,4 @@
-// olive's profiling timers. The clock is the frontend's (Nv2a::prof_clock: the time base on the Wii U,
+// olive's profiling timers. The clock is the frontend's (Machine::set_prof_clock: the time base on the Wii U,
 // steady_clock on hosts; null = off at run time). Built with -DOLIVE_PROFILE=0, on() is a constant null, so every
 // timer site (`if (clk) acc += clk() - t0`) folds away. Counters stay plain fields; the frontends print them.
 #pragma once

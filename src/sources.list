@@ -2,11 +2,11 @@
 # (the host builds in Docker: gates, pgraph tests, run-xbe, PPC tests, APU and texture tests).
 # <group> <path without .cpp, relative to the project root>
 #   cpu    the x86 CPU (decoder, interpreter, x87, SSE) and logging      -> olive_cpu
-#   jit    the PowerPC JIT, and src/hle: native routines and title profiles -> olive_jit
-#   core   machine, kernel HLE, devices, file system, save states, audio -> olive_core
-#   video  the NV2A front end and the software renderer                  -> olive_video
-#   gx2    the GX2 renderer (Wii U only; empty on other hosts)           -> olive_video
-#   gate   the gate runner and the replay engine                         -> olive_core
+#   jit    the PowerPC JIT, src/hle (library natives) and src/titles (title modules) -> olive_jit
+#   machine  the machine (src/machine), kernel HLE (src/kernel), MCPX devices (src/hw), host files -> olive_machine
+#   gpu      the NV2A device (src/hw/nv2a), the software renderer (src/host/sw), the Bink decoder -> olive_gpu
+#   gx2      the GX2 renderer (src/host/gx2; Wii U only, empty on other hosts)                    -> olive_gpu
+#   gate     the gate runner and the replay engine (src/test)                                     -> olive_machine
 cpu src/common/log
 cpu src/common/fastcopy
 cpu src/cpu/x86_decode
@@ -14,52 +14,71 @@ cpu src/cpu/x86_interp
 cpu src/cpu/x86_x87
 cpu src/cpu/x86_sse
 jit src/jit/jit
+jit src/jit/jit_watch
+jit src/jit/jit_report
 jit src/jit/code_area
 jit src/jit/natives
 jit src/jit/helpers
 jit src/jit/comp_alu
 jit src/jit/comp_sse
-jit src/jit/comp_x87
-jit src/jit/comp_x87_run
-jit src/jit/comp_x87_block
+jit src/jit/comp_mmx
+jit src/jit/x87/comp_inline
+jit src/jit/x87/comp_run
+jit src/jit/x87/run_plan
+jit src/jit/x87/run_step
+jit src/jit/x87/comp_block
 jit src/jit/comp_emit
+jit src/jit/comp_int
 jit src/jit/compile
-jit src/jit/x87_fast
-jit src/hle/titles
+jit src/jit/x87/fast
 jit src/hle/xdk_d3d
 jit src/hle/xdk_xgraphics
 jit src/hle/bink_natives
 jit src/hle/crt_msvc
-jit src/hle/titles/mvc2
-jit src/hle/titles/mvc2_setvs
-jit src/hle/titles/halo
-core src/core/machine
-core src/core/kernel
-core src/core/kernel_system
-core src/core/kernel_sync
-core src/core/kernel_memory
-core src/core/kernel_rtl
-core src/core/kernel_file
-core src/core/kernel_device
-core src/core/usb
-core src/core/vfs
-core src/core/savestate
-core src/audio/ac97
-core src/audio/apu
-video src/video/nv2a
-video src/video/pgraph
-video src/video/nv2a_split
-video src/video/wait_probe
-video src/video/bink_native
-video src/video/nv2a_render
-video src/video/sw_vertex
-video src/video/sw_raster
-video src/video/sw_texture
-video src/video/sw_combiners
-gx2 src/video/nv2a_gx2
-gx2 src/video/gx2_shaders
-gx2 src/video/gx2_draw
-gx2 src/video/gx2_shader_cache
-gx2 src/video/gx2_prof
-gate src/core/gate
+jit src/titles/registry
+jit src/titles/mvc2/natives
+jit src/titles/mvc2/setvs
+jit src/titles/mvc2/profile
+jit src/titles/halo/natives
+jit src/titles/halo/profile
+machine src/machine/machine
+machine src/machine/bus
+machine src/machine/interrupts
+machine src/machine/display
+machine src/kernel/kernel
+machine src/kernel/kernel_system
+machine src/kernel/kernel_sync
+machine src/kernel/kernel_memory
+machine src/kernel/kernel_rtl
+machine src/kernel/kernel_file
+machine src/kernel/kernel_file_io
+machine src/kernel/kernel_file_info
+machine src/kernel/kernel_device
+machine src/hw/smbus/smbus
+machine src/hw/smbus/eeprom
+machine src/hw/mcpx/pm
+machine src/hw/usb/ohci
+machine src/host/fs/vfs
+machine src/machine/savestate
+machine src/hw/ac97/ac97
+machine src/hw/apu/apu
+machine src/hw/apu/voice
+machine src/hw/apu/mixer
+gpu src/hw/nv2a/nv2a
+gpu src/hw/nv2a/pfifo
+gpu src/hw/nv2a/gpu_thread
+gpu src/hw/nv2a/pgraph
+gpu src/hw/nv2a/split
+gpu src/host/bink/bink_native
+gpu src/hw/nv2a/primitives
+gpu src/hw/nv2a/vertex
+gpu src/host/sw/raster
+gpu src/host/sw/texture
+gpu src/host/sw/combiners
+gx2 src/host/gx2/gx2_renderer
+gx2 src/host/gx2/gx2_present
+gx2 src/host/gx2/gx2_shaders
+gx2 src/host/gx2/gx2_draw
+gx2 src/host/gx2/gx2_shader_cache
+gate src/test/gate
 gate tests/replay/replay

@@ -11,7 +11,7 @@ namespace olive::led {
 enum Cat : uint8_t {
     L_OTHER,     // the emulator loop outside run_until: pacing, the graphics lock, statistics, reports
     L_SCHED,     // run_until's scheduler, idle skips, interrupts (what is left of run_until)
-    L_TICK,      // kernel_tick: timers, vertical blank, APU tick, audio
+    L_TICK,      // kern::tick: timers, vertical blank, APU tick, audio
     L_DISPATCH,  // Jit::run outside generated code: lookups, linking, slice bookkeeping
     L_COMPILE,   // JIT compilation
     L_GEN,       // generated code (helpers it calls are charged to their own categories)
@@ -28,7 +28,11 @@ enum Cat : uint8_t {
 };
 inline const char *const names[L_N] = {"other", "sched", "tick", "dispatch", "compile", "gen", "interp", "kcall",
                                        "h_mem", "h_x87", "h_str", "h_interp", "h_native", "h_misc", "gpuwait"};
+#if OLIVE_RELEASE  // release builds: the ledger is compiled out (every Scope folds away)
+constexpr bool on = false;
+#else
 inline bool on;
+#endif
 inline uint8_t cur;
 inline uint32_t t_last;
 inline uint64_t acc[L_N];

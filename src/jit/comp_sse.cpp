@@ -1,5 +1,23 @@
-// Compiler: SSE / MMX moves, arithmetic, shuffles, min / max / compare
-#include "jit/jit_internal.h"
+// Compiler: SSE (Cpu::xmm): moves, scalar conversions and compares, arithmetic, logic, shuffles, min / max / compare
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <algorithm>
+#include <map>
+
+#include "common/log.h"
+#include "cpu/x86_decode.h"
+#include "cpu/x86_interp.h"
+#include "jit/compiler.h"
+#include "jit/emit_exits.h"
+#include "jit/emit_flags.h"
+#include "jit/emit_mem.h"
+#include "jit/helpers.h"
+#include "jit/jit_prof.h"
+#include "jit/x87/fast.h"
 
 namespace x86 {
 namespace jit {
@@ -167,444 +185,206 @@ bool Compiler::sse_arith(const Item &it)
     return true;
 }
 
-// MMX moves and lane shuffles on the x87 register file (Cpu::fpu.st[i]: sig as two big-endian words, +0 bits
-// 63..32, +4 bits 31..0; se = 0xFFFF): movq (6F, 7F), pshufw (70), punpcklwd / punpckldq / punpckhwd / punpckhdq
-// (61 62 69 6A), as Simd::run_mmx does them. Every MMX instruction sets TOP = 0 and all tags valid. Memory
-// operands (8 bytes, as the interpreter reads them): fast RAM, else the interpreter.
-bool Compiler::mmx_op(const Item &it)
+// SSE: the forms compiled inline, by family; false: the interpreter runs the instruction (emit routes every SSE
+// opcode here)
+bool Compiler::sse(const Item &it)
 {
     const Insn &in = it.in;
-    const unsigned o = in.op & 0xFF;
-    if (in.rep || in.opsize_prefix) return false;  // F2 / F3 / 66: SSE forms
-    if (x87ch_on()) x87ch_break_emit(X87CH_MMX);  // MMX registers alias st[]
-    if (j.x87_live) x87_sync_emit();
-    auto st = [](unsigned i) { return OFF_FST + (uint32_t)sizeof(F80) * i; };
-    std::vector<uint32_t *> slow;
-    if ((o == 0x7F || o == 0xE7) && in.mod != 3) {  // movq m64, mm; movntq (the same store, no cache hint here)
-        ea(in);
-        fast_range(T0, 8, true, slow);
-        ppc_lwz(R4, RCPU, st(in.reg));
-        ppc_lwz(R3, RCPU, st(in.reg) + 4);
-        ppc_stwbrx(R3, RRAM, R12);
-        ppc_addi(R12, R12, 4);
-        ppc_stwbrx(R4, RRAM, R12);
-    } else {
-        // the source in R4 (bits 63..32) : R3 (31..0)
-        if (in.mod == 3) {
-            const unsigned sr = o == 0x7F ? in.reg : in.rm;
-            ppc_lwz(R4, RCPU, st(sr));
-            ppc_lwz(R3, RCPU, st(sr) + 4);
-        } else {
+    const unsigned o = in.op;
+    switch (o) {
+    case 0x110: case 0x111: case 0x128: case 0x129: case 0x12B:
+        if (in.rep == 0xF3 && !in.opsize_prefix && (o == 0x110 || o == 0x111)) {  // movss
+            const uint32_t xd = OFF_XMM + 16 * in.reg;
+            if (in.mod == 3) {
+                const uint32_t xs = OFF_XMM + 16 * (o == 0x110 ? in.rm : in.reg), xt = OFF_XMM + 16 * (o == 0x110 ? in.reg : in.rm);
+                ppc_lwz(R3, RCPU, xs);
+                ppc_stw(R3, RCPU, xt);
+                return true;
+            }
             ea(in);
-            fast_range(T0, 8, false, slow);
-            ppc_lwbrx(R3, RRAM, R12);
-            ppc_addi(R12, R12, 4);
-            ppc_lwbrx(R4, RRAM, R12);
-        }
-        const unsigned d = o == 0x7F ? in.rm : in.reg;
-        u32 hi = R4, lo = R3;
-        if (o == 0x70) {  // pshufw: result word i = source word (imm >> 2i) & 3
-            for (unsigned i = 0; i < 4; i++) {
-                const unsigned k = (in.imm >> (2 * i)) & 3;
-                const bool rot = (k & 1) != (i & 1);
-                ppc_rlwimix(i < 2 ? R5 : R6, k < 2 ? R3 : R4, rot ? 16 : 0, (i & 1) ? 0 : 16, (i & 1) ? 15 : 31, 0);
+            if (o == 0x110) {
+                load(4, T0, T1);
+                li(R0, 0);
+                ppc_stw(T1, RCPU, xd);
+                ppc_stw(R0, RCPU, xd + 4);
+                ppc_stw(R0, RCPU, xd + 8);
+                ppc_stw(R0, RCPU, xd + 12);
+            } else {
+                ppc_lwz(T1, RCPU, xd);
+                store(4, T0, T1);
             }
-            lo = R5, hi = R6;
-        } else if (o != 0x6F && o != 0x7F) {  // punpck*: interleave the destination (a) with the source (b)
-            ppc_lwz(R8, RCPU, st(d));
-            ppc_lwz(R7, RCPU, st(d) + 4);
-            const bool high = o >= 0x68;
-            const u32 a = high ? R8 : R7, b = high ? R4 : R3;
-            if (o == 0x62 || o == 0x6A) lo = a, hi = b;  // dq: b.dword : a.dword
-            else {  // wd: b.w1 a.w1 : b.w0 a.w0 (of the chosen halves)
-                rlwinm(R5, b, 16, 0, 15);
-                ppc_rlwimix(R5, a, 0, 16, 31, 0);
-                rlwinm(R6, a, 16, 16, 31);
-                ppc_rlwimix(R6, b, 0, 0, 15, 0);
-                lo = R5, hi = R6;
-            }
+            return true;
         }
-        ppc_stw(hi, RCPU, st(d));
-        ppc_stw(lo, RCPU, st(d) + 4);
-        li(R0, -1);
-        ppc_sth(R0, RCPU, st(d) + 8);  // se = 0xFFFF
+        return sse_move(it);
+    case 0x158: case 0x159: case 0x15C: case 0x15E:
+        return sse_arith(it);
+    case 0x112: case 0x113: case 0x114: case 0x115: case 0x116: case 0x117: case 0x1C6:
+        return sse_shuffle(it);
+    case 0x15D: case 0x15F: case 0x1C2:
+        return sse_minmax_cmp(it);
+    case 0x12A: case 0x12C: case 0x12D:
+        return sse_convert(it);
+    case 0x12E: case 0x12F:
+        return sse_compare(it);
+    case 0x154: case 0x155: case 0x156: case 0x157:
+        return sse_logic(it);
+    default: break;
     }
-    li(R0, 0);
-    ppc_stb(R0, RCPU, OFF_FTOP);
-    ppc_stb(R0, RCPU, OFF_FEMPTY);
-    if (slow.empty()) return true;
-    uint32_t *done = b_fwd();
-    for (uint32_t *p : slow) bind(p);
-    sync();
-    if ((o == 0x7F || o == 0xE7) && in.mod != 3 && j.mmx_store_helper) {
-        // E1: a store that is not plain RAM (a watched page: Halo's push-buffer copy, ~340 k a 5 s) through the
-        // store helper (two h_write, the watch / code / MMIO rules of any store) instead of the whole interpreter
-        li32(R0, it.eip);
-        ppc_stw(R0, RCPU, OFF_EIP);
-        ea(in);
-        mr(R4, T0);
-        ppc_lwz(R5, RCPU, st(in.reg));      // bits 63..32
-        ppc_lwz(R6, RCPU, st(in.reg) + 4);  // bits 31..0
-        li32(R7, (uint32_t)(uintptr_t)b);
-        li32(R8, it.next);
-        mr(R3, RCPU);
-        call((const void *)h_store64);
-        ppc_cmpi(0, R3, 0, 0);
-        uint32_t *bad = bc_fwd(BO_FALSE, CR_EQ);
-        stubs.push_back({Stub::FAULT_INTERP, bad, cur_k, 0, it.eip});
-    } else
-        interp_call(it);  // general registers untouched: no reload
-    bind(done);
-    return true;
+    return false;
 }
 
-namespace {
-// lane of w bits at bit p of word s into d (sign- or zero-extended)
-void lane_get(u32 d, u32 s, unsigned p, unsigned w, bool sgn)
-{
-    if (w == 32) { mr(d, s); return; }
-    if (!sgn) { rlwinm(d, s, (32 - p) & 31, 32 - w, 31); return; }
-    if (p + w == 32) { ppc_srawix(d, s, 32 - w, 0); return; }
-    if (p == 0) { if (w == 16) ppc_extshx(d, s, 0); else ppc_extsbx(d, s, 0); return; }
-    rlwinm(d, s, (32 - p - w) & 31, 0, w - 1);
-    ppc_srawix(d, d, 32 - w, 0);
-}
-// the low w bits of v into lane p of d (every lane of d gets written: d's old bits do not matter)
-void lane_put(u32 d, u32 v, unsigned p, unsigned w) { ppc_rlwimix(d, v, p, 32 - p - w, 31 - p, 0); }
-// signed saturation of v to w bits (low w bits valid): t is a temporary
-void sat_s(u32 v, u32 t, unsigned w)
-{
-    if (w == 16) ppc_extshx(t, v, 0);
-    else ppc_extsbx(t, v, 0);
-    ppc_cmp(0, t, v, 0);
-    uint32_t *ok = bc_fwd(BO_TRUE, CR_EQ);
-    ppc_srawix(v, v, 31, 0);
-    ppc_xori(v, v, w == 16 ? 0x7FFF : 0x7F);  // over: 0 ^ max; under: -1 ^ max (the low w bits: the minimum)
-    bind(ok);
-}
-}  // namespace
-
-// The MMX integer ops Simd::run_mmx does on two 32-bit halves in GPRs (SWAR words, or lane by lane), with the same
-// MMX side effects as mmx_op: movd (6E 7E), padd / psub b w d (FC-FE F8-FA), the saturating ones (EC ED E8 E9 DC DD
-// D8 D9), pand / pandn / por / pxor, shifts by immediate (71-73) and by mm / m64 (D1-D3 E1 E2 F1-F3), punpcklbw /
-// punpckhbw, packsswb / packuswb / packssdw, pcmpeq / pcmpgt b w d, pmullw / pmulhw / pmulhuw / pmaddwd. Memory
-// operands: fast RAM inline, anything else through the interpreter (no general register changes there).
-// Registers: the source b in R4 (bits 63..32) : R3, the destination a in R8 : R7, the result in R6 : R5.
-bool Compiler::mmx_ext(const Item &it)
+// cvtsi2ss xmm, r/m32 (h_cvtsi2ss) and cvttss2si / cvtss2si r32, xmm/m32 (h_cvt_f2i); refusals: the interpreter
+bool Compiler::sse_convert(const Item &it)
 {
     const Insn &in = it.in;
-    const unsigned o = in.op & 0xFF;
-    if (in.rep || in.opsize_prefix) return false;  // F2 / F3 / 66: SSE forms
-    const bool shimm = o >= 0x71 && o <= 0x73;
-    if (shimm && (in.mod != 3 || !(in.reg == 2 || in.reg == 4 || in.reg == 6) || (o == 0x73 && in.reg == 4))) return false;  // #UD
-    if (x87ch_on()) x87ch_break_emit(X87CH_MMX);
-    if (j.x87_live) x87_sync_emit();
-    auto st = [](unsigned i) { return OFF_FST + (uint32_t)sizeof(F80) * i; };
-    std::vector<uint32_t *> slow;
-    const u32 A[2] = {R7, R8}, B[2] = {R3, R4}, Rr[2] = {R5, R6};
-    unsigned d = in.reg;
-    bool write = true;
-    if (o == 0x7E) {  // movd r/m32, mm
-        write = false;
-        if (in.mod == 3) ppc_lwz(def(in.rm), RCPU, st(in.reg) + 4);
-        else {
-            ea(in);
-            fast_range(T0, 4, true, slow);
-            ppc_lwz(R3, RCPU, st(in.reg) + 4);
-            ppc_stwbrx(R3, RRAM, R12);
-        }
-    } else if (o == 0x6E) {  // movd mm, r/m32
-        if (in.mod == 3) mr(R5, get(in.rm));
-        else {
-            ea(in);
-            fast_range(T0, 4, false, slow);
-            ppc_lwbrx(R5, RRAM, R12);
-        }
-        li(R6, 0);
-    } else if (shimm) {  // shift mm by an immediate
-        d = in.rm;
-        ppc_lwz(R8, RCPU, st(d));
-        ppc_lwz(R7, RCPU, st(d) + 4);
-        const unsigned c = in.imm & 0xFF, kind = in.reg;  // 2 logical right, 4 arithmetic right, 6 left
-        if (o == 0x73) {
-            if (c > 63) { li(R5, 0); li(R6, 0); }
-            else if (c == 0) { mr(R5, R7); mr(R6, R8); }
-            else if (kind == 2) {
-                if (c < 32) {
-                    rlwinm(R5, R7, 32 - c, c, 31);
-                    ppc_rlwimix(R5, R8, 32 - c, 0, c - 1, 0);
-                    rlwinm(R6, R8, 32 - c, c, 31);
-                } else {
-                    rlwinm(R5, R8, (64 - c) & 31, c - 32, 31);
-                    li(R6, 0);
-                }
-            } else {
-                if (c < 32) {
-                    rlwinm(R6, R8, c, 0, 31 - c);
-                    ppc_rlwimix(R6, R7, c, 32 - c, 31, 0);
-                    rlwinm(R5, R7, c, 0, 31 - c);
-                } else {
-                    rlwinm(R6, R7, c - 32, 0, 63 - c);
-                    li(R5, 0);
-                }
-            }
-        } else {
-            const unsigned w = o == 0x71 ? 16 : 32;
-            for (int h = 0; h < 2; h++) {
-                const u32 a = A[h], r = Rr[h];
-                if (kind == 4) {
-                    const unsigned cc = c > w - 1 ? w - 1 : c;
-                    if (cc == 0) mr(r, a);
-                    else if (w == 32) ppc_srawix(r, a, cc, 0);
-                    else {
-                        ppc_srawix(r, a, cc, 0);
-                        ppc_extshx(R9, a, 0);
-                        ppc_srawix(R9, R9, cc, 0);
-                        ppc_rlwimix(r, R9, 0, 16, 31, 0);
-                    }
-                } else if (c >= w) li(r, 0);
-                else if (c == 0) mr(r, a);
-                else if (w == 32) {
-                    if (kind == 2) rlwinm(r, a, 32 - c, c, 31);
-                    else rlwinm(r, a, c, 0, 31 - c);
-                } else if (kind == 2) {
-                    rlwinm(r, a, 32 - c, c, 15);
-                    ppc_rlwimix(r, a, 32 - c, 16 + c, 31, 0);
-                } else {
-                    rlwinm(r, a, c, 0, 15 - c);
-                    ppc_rlwimix(r, a, c, 16, 31 - c, 0);
-                }
-            }
-        }
-    } else {
-        // two operands: a = mm(reg), b = mm(rm) or m64
-        if (in.mod == 3) {
-            ppc_lwz(R4, RCPU, st(in.rm));
-            ppc_lwz(R3, RCPU, st(in.rm) + 4);
-        } else {
-            ea(in);
-            fast_range(T0, 8, false, slow);
-            ppc_lwbrx(R3, RRAM, R12);
-            ppc_addi(R12, R12, 4);
-            ppc_lwbrx(R4, RRAM, R12);
-        }
-        ppc_lwz(R8, RCPU, st(d));
-        ppc_lwz(R7, RCPU, st(d) + 4);
-        switch (o) {
-        case 0x60: case 0x68: {  // punpcklbw / punpckhbw: b1 a1 b0 a0 : b3 a3 b2 a2 (of the chosen halves)
-            const u32 a = o == 0x68 ? R8 : R7, b = o == 0x68 ? R4 : R3;
-            rlwinm(R5, a, 0, 24, 31);
-            ppc_rlwimix(R5, b, 8, 16, 23, 0);
-            ppc_rlwimix(R5, a, 8, 8, 15, 0);
-            ppc_rlwimix(R5, b, 16, 0, 7, 0);
-            rlwinm(R6, a, 16, 24, 31);
-            ppc_rlwimix(R6, b, 24, 16, 23, 0);
-            ppc_rlwimix(R6, a, 24, 8, 15, 0);
-            ppc_rlwimix(R6, b, 0, 0, 7, 0);
-            break;
-        }
-        case 0x63: case 0x67: case 0x6B: {  // packsswb / packuswb / packssdw: a's lanes -> low half, b's -> high half
-            for (int h = 0; h < 2; h++) {
-                const u32 s0 = h ? R3 : R7, s1 = h ? R4 : R8, r = Rr[h];
-                if (o == 0x6B) {
-                    for (int i = 0; i < 2; i++) {
-                        mr(R9, i ? s1 : s0);
-                        sat_s(R9, R10, 16);
-                        lane_put(r, R9, 16 * i, 16);
-                    }
-                    continue;
-                }
-                for (int i = 0; i < 4; i++) {
-                    lane_get(R9, i < 2 ? s0 : s1, 16 * (i & 1), 16, true);
-                    if (o == 0x63) sat_s(R9, R10, 8);
-                    else {  // unsigned: < 0 -> 0, > 255 -> 255
-                        ppc_cmpli(0, R9, 255, 0);
-                        uint32_t *ok = bc_fwd(BO_FALSE, CR_GT);
-                        ppc_srawix(R9, R9, 31, 0);
-                        ppc_norx(R9, R9, R9, 0);
-                        bind(ok);
-                    }
-                    lane_put(r, R9, 8 * i, 8);
-                }
-            }
-            break;
-        }
-        case 0xD3: case 0xF3: {  // psrlq / psllq by mm / m64: counts above 63 give 0
-            ppc_cmpi(0, R4, 0, 0);
-            uint32_t *z1 = bc_fwd(BO_FALSE, CR_EQ);
-            ppc_cmpli(0, R3, 63, 0);
-            uint32_t *z2 = bc_fwd(BO_TRUE, CR_GT);
-            ppc_subfic(R10, R3, 32);
-            ppc_addi(R11, R3, (u32)-32);
-            if (o == 0xF3) {
-                ppc_slwx(R6, R8, R3, 0);
-                ppc_srwx(R12, R7, R10, 0);
-                ppc_orx(R6, R6, R12, 0);
-                ppc_slwx(R12, R7, R11, 0);
-                ppc_orx(R6, R6, R12, 0);
-                ppc_slwx(R5, R7, R3, 0);
-            } else {
-                ppc_srwx(R5, R7, R3, 0);
-                ppc_slwx(R12, R8, R10, 0);
-                ppc_orx(R5, R5, R12, 0);
-                ppc_srwx(R12, R8, R11, 0);
-                ppc_orx(R5, R5, R12, 0);
-                ppc_srwx(R6, R8, R3, 0);
-            }
-            uint32_t *done = b_fwd();
-            bind(z1);
-            bind(z2);
-            li(R5, 0);
-            li(R6, 0);
+    const unsigned o = in.op;
+    switch (o) {
+    case 0x12A:  // cvtsi2ss xmm, r/m32
+        if (in.rep != 0xF3 || in.opsize_prefix) return false;
+        {
+            u32 v;
+            if (in.mod != 3) { ea(in); load(4, T0, T1); v = T1; }
+            else v = HR(in.rm);
+            mr(R3, RCPU);
+            mr(R4, v);
+            li(R5, (int32_t)in.reg);
+            call((const void *)h_cvtsi2ss);
+            ppc_cmpi(0, R3, 0, 0);
+            uint32_t *done = bc_fwd(BO_FALSE, CR_EQ);
+            sync();
+            interp_call(it);
             bind(done);
-            break;
         }
-        default: {
-            if (o == 0xD1 || o == 0xD2 || o == 0xE1 || o == 0xE2 || o == 0xF1 || o == 0xF2) {
-                // the count in R9, clamped to 32 (PowerPC shifts take 6 bits: 32 gives 0 / all sign bits)
-                mr(R9, R3);
-                ppc_cmpi(0, R4, 0, 0);
-                uint32_t *small = bc_fwd(BO_TRUE, CR_EQ);
-                li(R9, 32);
-                bind(small);
-                ppc_cmpli(0, R9, 32, 0);
-                uint32_t *ok = bc_fwd(BO_FALSE, CR_GT);
-                li(R9, 32);
-                bind(ok);
-            }
-            if (o == 0xFC || o == 0xF8) li32(R12, 0x80808080u);
-            for (int h = 0; h < 2; h++) {
-                const u32 a = A[h], b = B[h], r = Rr[h];
-                switch (o) {
-                case 0xDB: ppc_andx(r, a, b, 0); break;
-                case 0xDF: ppc_andcx(r, b, a, 0); break;
-                case 0xEB: ppc_orx(r, a, b, 0); break;
-                case 0xEF: ppc_xorx(r, a, b, 0); break;
-                case 0xFE: ppc_addx(r, a, b, 0, 0); break;
-                case 0xFA: ppc_subfx(r, b, a, 0, 0); break;
-                case 0xFD:  // high lane: (a & 0xFFFF0000) + b, low lane: a + b
-                    ppc_addx(R10, a, b, 0, 0);
-                    rlwinm(R9, a, 0, 0, 15);
-                    ppc_addx(r, R9, b, 0, 0);
-                    ppc_rlwimix(r, R10, 0, 16, 31, 0);
-                    break;
-                case 0xF9:
-                    rlwinm(R9, a, 0, 0, 15);
-                    rlwinm(R10, b, 0, 0, 15);
-                    ppc_subfx(R11, b, a, 0, 0);
-                    ppc_subfx(r, R10, R9, 0, 0);
-                    ppc_rlwimix(r, R11, 0, 16, 31, 0);
-                    break;
-                case 0xFC:  // ((a & ~H) + (b & ~H)) ^ ((a ^ b) & H), H = 0x80 bytes
-                    ppc_andcx(R9, a, R12, 0);
-                    ppc_andcx(R10, b, R12, 0);
-                    ppc_addx(R9, R9, R10, 0, 0);
-                    ppc_xorx(R10, a, b, 0);
-                    ppc_andx(R10, R10, R12, 0);
-                    ppc_xorx(r, R9, R10, 0);
-                    break;
-                case 0xF8:  // ((a | H) - (b & ~H)) ^ (~(a ^ b) & H)
-                    ppc_orx(R9, a, R12, 0);
-                    ppc_andcx(R10, b, R12, 0);
-                    ppc_subfx(R9, R10, R9, 0, 0);
-                    ppc_eqvx(R10, a, b, 0);
-                    ppc_andx(R10, R10, R12, 0);
-                    ppc_xorx(r, R9, R10, 0);
-                    break;
-                case 0xD2: ppc_srwx(r, a, R9, 0); break;
-                case 0xE2: ppc_srawx(r, a, R9, 0); break;
-                case 0xF2: ppc_slwx(r, a, R9, 0); break;
-                case 0xD1: case 0xE1: case 0xF1:  // 16-bit lanes: each half shifted alone, masked
-                    if (o == 0xE1) {
-                        ppc_srawx(R10, a, R9, 0);
-                        ppc_extshx(R11, a, 0);
-                        ppc_srawx(R11, R11, R9, 0);
-                    } else {
-                        rlwinm(R10, a, 0, 0, 15);
-                        rlwinm(R11, a, 0, 16, 31);
-                        if (o == 0xD1) { ppc_srwx(R10, R10, R9, 0); ppc_srwx(R11, R11, R9, 0); }
-                        else { ppc_slwx(R10, R10, R9, 0); ppc_slwx(R11, R11, R9, 0); }
-                    }
-                    rlwinm(R10, R10, 0, 0, 15);
-                    rlwinm(R11, R11, 0, 16, 31);
-                    ppc_orx(r, R10, R11, 0);
-                    break;
-                case 0xF5:  // pmaddwd: a0 * b0 + a1 * b1 (signed words)
-                    lane_get(R9, a, 0, 16, true);
-                    lane_get(R10, b, 0, 16, true);
-                    ppc_mullwx(R9, R9, R10, 0, 0);
-                    lane_get(R10, a, 16, 16, true);
-                    lane_get(R11, b, 16, 16, true);
-                    ppc_mullwx(R10, R10, R11, 0, 0);
-                    ppc_addx(r, R9, R10, 0, 0);
-                    break;
-                case 0x66:  // pcmpgtd
-                    li(r, -1);
-                    ppc_cmp(0, a, b, 0);
-                    { uint32_t *gt = bc_fwd(BO_TRUE, CR_GT); li(r, 0); bind(gt); }
-                    break;
-                default: {  // lane by lane
-                    const unsigned w = (o == 0x76) ? 32
-                                     : (o == 0x64 || o == 0x74 || o == 0xD8 || o == 0xDC || o == 0xE8 || o == 0xEC) ? 8 : 16;
-                    const bool sgn = o == 0x64 || o == 0x65 || o == 0xE5 || (o >= 0xE8 && o <= 0xED);
-                    for (unsigned p = 0; p < 32; p += w) {
-                        lane_get(R9, a, p, w, sgn);
-                        lane_get(R10, b, p, w, sgn);
-                        switch (o) {
-                        case 0x64: case 0x65:  // pcmpgt: b - a < 0
-                            ppc_subfx(R9, R9, R10, 0, 0);
-                            ppc_srawix(R9, R9, 31, 0);
-                            break;
-                        case 0x74: case 0x75: case 0x76:  // pcmpeq: cntlzw(a ^ b) == 32
-                            ppc_xorx(R9, R9, R10, 0);
-                            ppc_cntlzwx(R9, R9, 0);
-                            rlwinm(R9, R9, 27, 5, 31);
-                            ppc_negx(R9, R9, 0, 0);
-                            break;
-                        case 0xD5: ppc_mullwx(R9, R9, R10, 0, 0); break;
-                        case 0xE5: ppc_mullwx(R9, R9, R10, 0, 0); ppc_srawix(R9, R9, 16, 0); break;
-                        case 0xE4: ppc_mullwx(R9, R9, R10, 0, 0); rlwinm(R9, R9, 16, 16, 31); break;
-                        case 0xEC: case 0xED: ppc_addx(R9, R9, R10, 0, 0); sat_s(R9, R11, w); break;
-                        case 0xE8: case 0xE9: ppc_subfx(R9, R10, R9, 0, 0); sat_s(R9, R11, w); break;
-                        case 0xDC: case 0xDD:  // unsigned add: a carry out of the lane sets every lane bit
-                            ppc_addx(R9, R9, R10, 0, 0);
-                            rlwinm(R11, R9, 32 - w, w, 31);
-                            ppc_negx(R11, R11, 0, 0);
-                            ppc_orx(R9, R9, R11, 0);
-                            break;
-                        default:  // D8 D9 unsigned sub: a negative difference gives 0
-                            ppc_subfx(R9, R10, R9, 0, 0);
-                            ppc_srawix(R11, R9, 31, 0);
-                            ppc_andcx(R9, R9, R11, 0);
-                            break;
-                        }
-                        if (w == 32) mr(r, R9);
-                        else lane_put(r, R9, p, w);
-                    }
-                    break;
-                }
-                }
-            }
-            break;
+        return true;
+
+    case 0x12C: case 0x12D:  // cvttss2si / cvtss2si r32, xmm/m32
+        if (in.rep != 0xF3 || in.opsize_prefix) return false;
+        {
+            if (in.mod != 3) { ea(in); load(4, T0, T1); }
+            else ppc_lwz(T1, RCPU, OFF_XMM + 16 * in.rm);
+            mr(R3, RCPU);
+            mr(R4, T1);
+            li(R5, o == 0x12C ? 1 : 0);
+            call((const void *)h_cvt_f2i);
+            ppc_cmpi(0, R3, 0, 0);
+            uint32_t *slow = bc_fwd(BO_TRUE, CR_EQ);
+            mr(def(in.reg), R4);
+            uint32_t *done = b_fwd();
+            bind(slow);
+            sync();
+            interp_call(it);
+            reload();
+            bind(done);
         }
-        }
+        return true;
+    default: break;
     }
-    if (write) {
-        ppc_stw(R6, RCPU, st(d));
-        ppc_stw(R5, RCPU, st(d) + 4);
-        li(R0, -1);
-        ppc_sth(R0, RCPU, st(d) + 8);  // se = 0xFFFF
+    return false;
+}
+
+// ucomiss / comiss: all arithmetic flags from one FPU compare; NaN, infinity or denormal operands: the interpreter
+bool Compiler::sse_compare(const Item &it)
+{
+    const Insn &in = it.in;
+    const unsigned o = in.op;
+    switch (o) {
+    case 0x12E: case 0x12F: {  // ucomiss / comiss: all arithmetic flags; NaN / denormal: the interpreter
+        if (in.rep || in.opsize_prefix) return false;
+        std::vector<uint32_t *> slow;
+        if (in.mod != 3) {
+            ea(in);
+            load(4, T0, T1);
+            ppc_stw(T1, RCTX, CTX_SCR);
+        } else {
+            ppc_lwz(T1, RCPU, OFF_XMM + 16 * in.rm);
+            ppc_stw(T1, RCTX, CTX_SCR);
+        }
+        ppc_lwz(R5, RCPU, OFF_XMM + 16 * in.reg);
+        for (u32 x : {(u32)R5, (u32)T1}) {  // reject exponent 0xFF (NaN/inf: inf is fine but rare) and denormals
+            rlwinm(R7, x, 9, 24, 31);
+            ppc_addi(R7, R7, (u32)-1);
+            ppc_cmpli(0, R7, 253, 0);
+            uint32_t *ok = bc_fwd(BO_FALSE, CR_GT);
+            ppc_rlwinmx(R7, x, 0, 1, 31, 1);
+            slow.push_back(bc_fwd(BO_FALSE, CR_EQ));
+            bind(ok);
+        }
+        ppc_lfs(1, RCPU, OFF_XMM + 16 * in.reg);
+        ppc_lfs(2, RCTX, CTX_SCR);
+        ppc_fcmpu(1, 1, 2);
+        // ZF = eq, CF = lt, PF = 0; OF/SF/AF = 0
+        ppc_mfcr(R3);
+        rlwinm(R4, R3, 5, 31, 31);   // cr1.lt (CR bit 4) -> CF (bit 0)
+        rlwinm(R6, R3, 13, 25, 25);  // cr1.eq (CR bit 6) -> ZF (bit 6)
+        ppc_orx(R4, R4, R6, 0);
+        ppc_lwz(R6, RCPU, OFF_EFLAGS);
+        li32(R7, ~F_ARITH);
+        ppc_andx(R6, R6, R7, 0);
+        ppc_orx(R6, R6, R4, 0);
+        ppc_stw(R6, RCPU, OFF_EFLAGS);
+        li(R7, 0);
+        ppc_stw(R7, RCPU, OFF_LFK);
+        uint32_t *done = b_fwd();
+        for (uint32_t *p : slow) bind(p);
+        sync();
+        interp_call(it);
+        bind(done);
+        fstate = F_EFLAGS;
+        return true;
     }
-    li(R0, 0);
-    ppc_stb(R0, RCPU, OFF_FTOP);
-    ppc_stb(R0, RCPU, OFF_FEMPTY);
-    if (slow.empty()) return true;
-    uint32_t *done = b_fwd();
-    for (uint32_t *p : slow) bind(p);
-    sync();
-    interp_call(it);  // general registers untouched: no reload
-    bind(done);
-    return true;
+    default: break;
+    }
+    return false;
+}
+
+// andps / andnps / orps / xorps: four 32-bit lanes in Cpu::xmm (16-byte aligned fast RAM for a memory operand)
+bool Compiler::sse_logic(const Item &it)
+{
+    const Insn &in = it.in;
+    const unsigned o = in.op;
+    switch (o) {
+    case 0x154: case 0x155: case 0x156: case 0x157: {  // andps / andnps / orps / xorps
+        if (in.rep || in.opsize_prefix) return false;
+        const uint32_t xd = OFF_XMM + 16 * in.reg;
+        const unsigned lo = o & 0xFF;
+        auto combine = [&](u32 a, u32 bv) {
+            if (lo == 0x54) ppc_andx(a, a, bv, 0);
+            else if (lo == 0x55) ppc_andcx(a, bv, a, 0);  // ~a & b
+            else if (lo == 0x56) ppc_orx(a, a, bv, 0);
+            else ppc_xorx(a, a, bv, 0);
+        };
+        if (in.mod == 3) {
+            const uint32_t xs = OFF_XMM + 16 * in.rm;
+            for (int i = 0; i < 4; i++) {
+                ppc_lwz(R3, RCPU, xd + 4 * i);
+                ppc_lwz(R4, RCPU, xs + 4 * i);
+                combine(R3, R4);
+                ppc_stw(R3, RCPU, xd + 4 * i);
+            }
+            return true;
+        }
+        ea(in);
+        std::vector<uint32_t *> slow;
+        ppc_andi(R0, T0, 15);
+        slow.push_back(bc_fwd(BO_FALSE, CR_EQ));
+        fast_range(T0, 16, false, slow);
+        for (int i = 0; i < 4; i++) {
+            ppc_lwbrx(R4, RRAM, R12);
+            if (i < 3) ppc_addi(R12, R12, 4);
+            ppc_lwz(R3, RCPU, xd + 4 * i);
+            combine(R3, R4);
+            ppc_stw(R3, RCPU, xd + 4 * i);
+        }
+        uint32_t *done = b_fwd();
+        for (uint32_t *p : slow) bind(p);
+        sync();
+        interp_call(it);
+        bind(done);
+        return true;
+    }
+    default: break;
+    }
+    return false;
 }
 
 // shufps, unpcklps/unpckhps, movlps/movhps/movhlps/movlhps (load and store forms): lane moves in Cpu::xmm.

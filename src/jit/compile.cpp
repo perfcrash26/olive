@@ -1,11 +1,68 @@
-// Compiler: stubs, flag liveness across blocks (FlagScan), compiling a block
-#include "jit/jit_internal.h"
+// Tier 1's entry (Tier1::compile) and Compiler::compile's steps: decoding, flag liveness (across blocks: FlagScan),
+// the prologue, the body, the exit stubs
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <algorithm>
+#include <map>
+
+#include "common/log.h"
+#include "cpu/x86_decode.h"
+#include "cpu/x86_interp.h"
+#include "jit/compiler.h"
+#include "jit/tier.h"
+#include "jit/emit_exits.h"
+#include "jit/emit_flags.h"
+#include "jit/emit_mem.h"
+#include "jit/helpers.h"
+#include "jit/jit_prof.h"
+#include "jit/x87/fast.h"
 
 namespace x86 {
 namespace jit {
 
+// ---- effective address (32-bit addressing) into T0
+// the address of a mov operand: [reg] (no displacement or segment) is the register itself; esp / ebp
+// bases keep the copy in T0 (the hoisted guard needs it there)
+// spin_detect candidates: only register loads, compares / tests and branches (no stores, calls or arithmetic on
+// registers), with a branch back to at most 128 bytes before the block (a poll loop such as a tick-counter wait)
+inline bool Compiler::poll_block() const
+{
+    bool back = false;
+    for (const Item &it : items) {
+        const Insn &in = it.in;
+        const unsigned o = in.op;
+        const bool jcc = (o >= 0x70 && o <= 0x7F) || (o >= 0x180 && o <= 0x18F);
+        bool ok = jcc || o == 0xEB || o == 0xE9 || o == 0x8A || o == 0x8B || o == 0xA0 || o == 0xA1 ||
+                  (o >= 0x38 && o <= 0x3D) || o == 0x84 || o == 0x85 || o == 0xA8 || o == 0xA9 ||
+                  (o >= 0xB0 && o <= 0xBF) || o == 0x90 || o == 0x1B6 || o == 0x1B7 ||
+                  ((o == 0x80 || o == 0x81 || o == 0x83) && in.reg == 7) || ((o == 0xF6 || o == 0xF7) && in.reg == 0);
+        if (!ok) return false;
+        if (jcc || o == 0xEB || o == 0xE9) {
+            const uint32_t t = it.next + (in.imm_size == 1 ? (uint32_t)(int32_t)(int8_t)in.imm : in.imm);
+            if (t <= it.eip && t + 128 >= b->eip) back = true;
+        }
+    }
+    return back;
+}
+
+inline void Compiler::emit_x87_cold()
+{
+    for (const X87Cold &xc : x87_cold) {
+        for (uint32_t *p : xc.slow) bind(p);
+        cur_k = xc.k;
+        dirty = xc.dirty;
+        x87_slow(xc.it);
+        b_to(xc.back);
+    }
+    emit_x87_runs_cold();
+}
+
 // one ordinary item (not a run, not the block's final branch), after the main loop's flags-record handling: its code,
-// or the interpreter; a store that hit this block leaves after it. Shared with block runs (comp_x87_block.cpp).
+// or the interpreter; a store that hit this block leaves after it. Shared with block runs (x87/comp_block.cpp).
 void Compiler::emit_item(const Item &it)
 {
     const bool pend_before = pend;
@@ -14,11 +71,11 @@ void Compiler::emit_item(const Item &it)
         j.stats.insns++;
         // a consumer used the record from registers: store it only if somebody reads the flags later
         if (pend_keep) {
-            // a plain store kept the record (store_flags): it stays pending for a later consumer
+            // a plain store kept the record: it stays pending for a later consumer
         } else if (pend && pend_before && !(it.live_after & F_ARITH)) drop_rec();
         else if (pend && pend_before) flush_rec();
         if (store_in_insn) {
-            if (j.inval_move && item_stores == 1 && last_store_end == g_emit && last_store_def < deferred.size()) {
+            if (item_stores == 1 && last_store_end == g_emit && last_store_def < deferred.size()) {
                 deferred[last_store_def].inval_exit = true, j.stats.inval_moved++;  // its slow path leaves on invalidation
                 Deferred &ld = deferred[last_store_def];
                 if (ld.bare && ld.site == g_emit - 1 && ld.back == g_emit) {  // W5: nobody reads cr7: drop the compare
@@ -64,15 +121,15 @@ void Compiler::api_skip_check()
     const uint32_t pop = e->pop;
     if (e->kind == ApiSkipDesc::STATE_TABLE) {
         if (e->index_from == 0) {  // index = [esp + 4]
-            ppc_addi(T0, get(4), 4);
+            ppc_addi(T0, HR(4), 4);
             load(4, T0, T1);
         } else {  // index = ecx * 32 + edx
-            rlwinm(T1, get(1), 5, 0, 26);
-            ppc_addx(T1, T1, get(2), 0, 0);
+            rlwinm(T1, HR(1), 5, 0, 26);
+            ppc_addx(T1, T1, HR(2), 0, 0);
         }
         ppc_cmpli(0, T1, (uint16_t)e->bound, 0);
         body.push_back(bc_fwd(BO_FALSE, CR_LT));
-        ppc_addi(T0, get(4), (int16_t)e->value_arg);
+        ppc_addi(T0, HR(4), (int16_t)e->value_arg);
         load(4, T0, T3);  // value
         rlwinm(T0, T1, 2, 0, 29);
         addi32(T0, T0, e->table);
@@ -89,7 +146,7 @@ void Compiler::api_skip_check()
             li(T3, (int16_t)e->charge);
         }
     } else if (e->kind == ApiSkipDesc::DEVICE_FIELD) {  // value = [esp + value_arg] against [[table] + field]
-        ppc_addi(T0, get(4), (int16_t)e->value_arg);
+        ppc_addi(T0, HR(4), (int16_t)e->value_arg);
         load(4, T0, T1);
         li32(T0, e->table);
         load(4, T0, T3);  // the device
@@ -107,7 +164,7 @@ void Compiler::api_skip_check()
             in.push_back({p, e->ranges[k][1] / 4});
         }
         uint32_t *const sh = j.api_shadow(ei);
-        ppc_addi(T0, get(4), (int16_t)e->value_arg);
+        ppc_addi(T0, HR(4), (int16_t)e->value_arg);
         load(4, T0, T1);  // the argument
         li32(T2, (uint32_t)(uintptr_t)sh);
         ppc_cmpli(0, T1, 0, 0);
@@ -157,7 +214,7 @@ void Compiler::api_skip_check()
     addi32(RBUDGET, RBUDGET, (int32_t)b->ninsn);
     ppc_subfx(RBUDGET, T3, RBUDGET, 0, 0);
     // ret N
-    const u32 sp = get(4);
+    const u32 sp = HR(4);
     load(4, sp, T1);
     addi32(def(4), sp, 4 + (int32_t)pop);  // the return address and the stdcall arguments
     flush();
@@ -191,13 +248,10 @@ void Compiler::emit_stubs()
             uint32_t *const com0 = g_emit;
             x87_run_commit(x87_snaps[(size_t)x87_snap_at[s.k]], s.kind != Stub::SIDE);
             if (s.kind == Stub::SIDE && j.profile && x87_snaps[(size_t)x87_snap_at[s.k]].any) x87ch_commit((uint32_t)(g_emit - com0));
-            if (s.kind == Stub::SIDE && j.x87flow && x87_snaps[(size_t)x87_snap_at[s.k]].any)  // a side exit's commit (no start partner)
-                x87f_run_done(0, x87_snaps[(size_t)x87_snap_at[s.k]], s.k, 0, 0, 0, true);
             if (s.kind == Stub::FAULT_INTERP) mr(R3, T3);
         }
         switch (s.kind) {
         case Stub::FAULT_PRE:
-            flush_regs(s.dirty);
             li32(R0, s.eip);
             ppc_stw(R0, RCPU, OFF_EIP);
             addi32(RBUDGET, RBUDGET, (int32_t)adjust);
@@ -218,7 +272,6 @@ void Compiler::emit_stubs()
             break;
         }
         case Stub::INVAL_NEXT:
-            flush_regs(s.dirty);
             li32(R0, s.eip);  // next instruction
             ppc_stw(R0, RCPU, OFF_EIP);
             addi32(RBUDGET, RBUDGET, (int32_t)adjust);
@@ -226,7 +279,6 @@ void Compiler::emit_stubs()
             b_to(j.exit_);
             break;
         case Stub::SIDE:  // H1: the jcc ran; the items after it did not
-            flush_regs(s.dirty);
             addi32(RBUDGET, RBUDGET, (int32_t)adjust);
             static_exit(s.eip);
             break;
@@ -242,9 +294,7 @@ void Compiler::emit_stubs()
     }
 }
 
-// flags a successor may read before writing them all (decoded, not compiled); its pages are added to `pages` so
-// that rewriting it also drops the block that relied on this
-// The scan follows direct jumps / calls and both sides of conditional branches (up to 4 levels, 64 instructions in
+// The flag scan (live_flags_at) follows direct jumps / calls and both sides of conditional branches (up to 4 levels, 64 instructions in
 // all), so a flag that every path overwrites before reading is dead even across a loop's back-edge or a jmp to the
 // code that overwrites it: inc / dec loops then neither materialize EFLAGS to keep CF nor store a flag record.
 struct FlagScan {
@@ -288,16 +338,52 @@ static uint32_t scan_flags_from(FlagScan &s, uint32_t addr, uint32_t written, in
     }
     return live | (F_ARITH & ~written);
 }
-uint32_t Compiler_scan_flags(Cpu &c, uint8_t *ram, uint32_t ram_size, uint32_t addr,
-                             std::vector<std::pair<uint32_t, uint32_t>> &ranges, bool follow)
+// the flags the code at addr may read before writing them all (decoded, not compiled); the bytes it decoded are
+// added to `ranges`, so that rewriting them also drops the block that relied on this
+static uint32_t live_flags_at(Cpu &c, uint8_t *ram, uint32_t ram_size, uint32_t addr,
+                              std::vector<std::pair<uint32_t, uint32_t>> &ranges)
 {
     FlagScan s{c, ram, ram_size, ranges, {}};
-    return scan_flags_from(s, addr, 0, follow ? 4 : 0);
+    return scan_flags_from(s, addr, 0, 4);
 }
 
+// tier 1 (tier.h): a Compiler for the block
+bool Tier1::compile(Jit &j, Cpu &c, Jit::Block *b)
+{
+    Compiler cp(j, c, b);
+    cp.ram_bits = (uint32_t)__builtin_ctz(j.ram_size_);
+    g_range_error = false;
+    return cp.compile() && !g_range_error;
+}
+
+// compiling a block: decode, flag liveness, the prologue, the body (an emitter per item, x87 runs, the final branch),
+// the block end, cold code and stubs; false: nothing decodable at the entry (the interpreter runs it)
 bool Compiler::compile()
 {
-    // decode the block
+    if (!decode_block()) return false;
+    block_live_out();
+    flag_liveness();
+    emit_prologue();
+    const bool ended = emit_body();
+    if (!ended) {  // fell off the end (size limit or undecodable next instruction)
+        if (live_out) flush_rec(); else drop_rec();
+        flush();
+        static_exit(b->end);
+    }
+    j.stats.hot_bytes += (uint32_t)(g_emit - b->code) * 4;
+    b->body_end = (uint32_t)(g_emit - b->code);
+    emit_x87_cold();
+    emit_deferred();
+    emit_stubs();
+    b->words = (uint32_t)(g_emit - b->code);
+    j.code_.used += b->words * 4;
+    return true;
+}
+
+// decode the block into items: follows jmp rel (superblock) and H1 compare-idiom jccs; the later segments are
+// watched like successor bytes; false: nothing decodable
+bool Compiler::decode_block()
+{
     uint32_t pc = b->eip, seg_start = b->eip;
     unsigned follows = 0, sides = 0;
     std::vector<std::pair<uint32_t, uint32_t>> segs;
@@ -332,9 +418,9 @@ bool Compiler::compile()
             }
         }
         // H1: the x87 compare idiom's jcc (fnstsw ax; test ah, imm8 or sahf; jcc): go on in its probed direction (the
-        // other one becomes a side exit); unknown yet: the block ends here and probes it (Jit::cmp_follow)
+        // other one becomes a side exit); unknown yet: the block ends here and probes it (Jit::cmp_follow_mode)
         const unsigned jo = it.in.op;
-        if (j.cmp_follow && ((jo >= 0x70 && jo <= 0x7F) || (jo >= 0x180 && jo <= 0x18F)) && it.in.opsize == 4 && it.in.adsize == 4 &&
+        if (((jo >= 0x70 && jo <= 0x7F) || (jo >= 0x180 && jo <= 0x18F)) && it.in.opsize == 4 && it.in.adsize == 4 &&
             j.ram_guest_ == 0 && (j.follow_all || cmp_idiom())) {
             const uint32_t target = it.next + (it.in.imm_size == 1 ? (uint32_t)(int32_t)(int8_t)it.in.imm : it.in.imm);
             unsigned pred = j.cmp_follow_mode == 2 ? 1 : j.cmp_follow_mode == 3 ? 2 : 0;
@@ -382,35 +468,48 @@ bool Compiler::compile()
     b->ninsn = (uint32_t)items.size();
     b->end = pc;
     for (auto &it : items) b->insns.push_back(it.in);
-    // flags live at the end of the block: what the static successors may read (everything for dynamic exits)
-    {
-        const Insn &last_in = items.back().in;
-        const unsigned lo = last_in.op;
-        std::vector<uint32_t> targets;
-        const bool cf = is_control_flow(last_in);
-        auto rel = [&]() {
-            const Item &it = items.back();
-            return it.next + (last_in.imm_size == 1 ? (uint32_t)(int32_t)(int8_t)last_in.imm : last_in.imm);
-        };
-        if (!cf) targets.push_back(b->end);
-        else if (last_in.opsize == 4 && last_in.adsize == 4 &&
-                 ((lo >= 0x70 && lo <= 0x7F) || (lo >= 0x180 && lo <= 0x18F))) { targets.push_back(rel()); targets.push_back(items.back().next); }
-        else if (last_in.opsize == 4 && last_in.adsize == 4 && (lo == 0xEB || lo == 0xE9 || lo == 0xE8)) targets.push_back(rel());
-        if (!targets.empty() && j.ram_guest_ == 0) {
-            live_out = 0;
-            for (uint32_t t : targets) live_out |= Compiler_scan_flags(c, j.ram_, j.ram_size_, t, b->dep_ranges, true);
-        }
+    return true;
+}
+
+// live_out: the flags live at the end of the block, what the static successors may read (everything for dynamic
+// exits and outside RAM)
+void Compiler::block_live_out()
+{
+    const Insn &last_in = items.back().in;
+    const unsigned lo = last_in.op;
+    std::vector<uint32_t> targets;
+    const bool cf = is_control_flow(last_in);
+    auto rel = [&]() {
+        const Item &it = items.back();
+        return it.next + (last_in.imm_size == 1 ? (uint32_t)(int32_t)(int8_t)last_in.imm : last_in.imm);
+    };
+    if (!cf) targets.push_back(b->end);
+    else if (last_in.opsize == 4 && last_in.adsize == 4 &&
+             ((lo >= 0x70 && lo <= 0x7F) || (lo >= 0x180 && lo <= 0x18F))) { targets.push_back(rel()); targets.push_back(items.back().next); }
+    else if (last_in.opsize == 4 && last_in.adsize == 4 && (lo == 0xEB || lo == 0xE9 || lo == 0xE8)) targets.push_back(rel());
+    if (!targets.empty() && j.ram_guest_ == 0) {
+        live_out = 0;
+        for (uint32_t t : targets) live_out |= live_flags_at(c, j.ram_, j.ram_size_, t, b->dep_ranges);
     }
-    // flag liveness, backwards
+}
+
+// each item's live_after: flag liveness backwards from live_out; an H1 side exit adds what its target reads
+void Compiler::flag_liveness()
+{
     uint32_t live = live_out;
     for (size_t i = items.size(); i-- > 0;) {
-        if (items[i].side) live |= j.ram_guest_ == 0 ? Compiler_scan_flags(c, j.ram_, j.ram_size_, items[i].side_target, b->dep_ranges, true) : F_ARITH;
+        if (items[i].side) live |= j.ram_guest_ == 0 ? live_flags_at(c, j.ram_, j.ram_size_, items[i].side_target, b->dep_ranges) : F_ARITH;
         items[i].live_after = live;
         FlagUse u = flag_use(items[i].in);
         uint32_t rd = u.reads == F_ARITH ? F_ARITH : u.reads;
         live = (live & ~u.writes) | rd;
     }
+}
 
+// the block entry: alignment, the profile count, the budget check, the bench capture, API skip, a native routine,
+// the spin sample
+void Compiler::emit_prologue()
+{
     if (j.block_align > 4) j.code_.used = (j.code_.used + j.block_align - 1) & ~(j.block_align - 1);  // block entries on a cache line (power of two)
     b->code = g_emit = (uint32_t *)(j.code_.base + j.code_.used);
     if (j.profile) {
@@ -478,8 +577,51 @@ bool Compiler::compile()
         bind(no);
         bind(not_yet);
     }
+}
 
-    bool ended = false;
+// before an item: the pending flag record is dropped (a static branch with nothing live after the block), kept
+// across a plain store, or flushed, unless the item consumes it
+void Compiler::settle_rec(const Item &it, bool last)
+{
+        const unsigned op = it.in.op;
+        const bool consumer = ((op >= 0x70 && op <= 0x7F) || (op >= 0x180 && op <= 0x18F)) ||
+                              ((op >= 0x190 && op <= 0x19F) && it.in.mod == 3) ||
+                              ((op >= 0x140 && op <= 0x14F) && it.in.mod == 3);
+        const bool static_branch = last && it.in.opsize == 4 && (op == 0xEB || op == 0xE9 || op == 0xE8);
+        if (static_branch && !live_out) drop_rec();
+        else if (!consumer && pend && plain_store(it.in) && keep_rec_across_store()) pend_keep = true, j.stats.rec_kept++;
+        else if (!consumer) flush_rec();
+}
+
+// an x87 run from items[cur_k] (x87_block_run): true when it took the items (cur_k: its last one); the profile
+// report records the stop either way
+bool Compiler::x87_run_at(const Item &it)
+{
+    uint32_t *const w0 = g_emit;
+    const uint32_t k0 = cur_k;
+    x87_block_n = 0;
+    const size_t n = x87_block_run(k0);
+    if (n) {  // the integer items inside counted themselves (emit_item)
+        if (j.profile)  // the run report counts the block run's x87 instructions
+            b->x87n.push_back({(uint16_t)(it.in.op & 0x1FF), run_end_op, (uint8_t)(it.in.reg | (it.in.mod == 3 ? 8 | it.in.rm << 4 : 0)),
+                               run_end_sub, (uint8_t)std::min<size_t>(x87_block_n, 255), run_cand, run_why});
+        cur_k = k0 + (uint32_t)n - 1;
+        j.stats.insns += x87_block_n;
+        j.stats.x87_runs++;
+        j.stats.x87_run_insns += x87_block_n;
+        j.stats.op_words[it.in.op & 0x1FF] += (uint64_t)(g_emit - w0), j.stats.op_n[it.in.op & 0x1FF] += x87_block_n;
+        return true;
+    }
+    cur_k = k0;
+    if (j.profile)
+        b->x87n.push_back({(uint16_t)(it.in.op & 0x1FF), run_end_op, (uint8_t)(it.in.reg | (it.in.mod == 3 ? 8 | it.in.rm << 4 : 0)),
+                           run_end_sub, 0, run_cand, run_why});
+    return false;
+}
+
+// the items: true when the block ended with its branch, false when it fell off the end
+bool Compiler::emit_body()
+{
     for (cur_k = 0; cur_k < items.size(); cur_k++) {
         const Item &it = items[cur_k];
         const bool last = cur_k + 1 == items.size();
@@ -492,45 +634,8 @@ bool Compiler::compile()
             continue;
         }
         cur_seg_override = it.in.seg == FS || it.in.seg == GS;
-        {
-            const unsigned op = it.in.op;
-            const bool consumer = ((op >= 0x70 && op <= 0x7F) || (op >= 0x180 && op <= 0x18F)) ||
-                                  ((op >= 0x190 && op <= 0x19F) && it.in.mod == 3) ||
-                                  ((op >= 0x140 && op <= 0x14F) && it.in.mod == 3);
-            const bool static_branch = last && it.in.opsize == 4 && (op == 0xEB || op == 0xE9 || op == 0xE8);
-            if (static_branch && !live_out) drop_rec();
-            else if (!consumer && j.store_flags && pend && plain_store(it.in) && keep_rec_across_store()) pend_keep = true, j.stats.rec_kept++;
-            else if (!consumer) flush_rec();
-        }
-        if (j.x87_runs && it.in.op >= 0xD8 && it.in.op <= 0xDF) {
-            uint32_t *const w0 = g_emit;
-            const uint32_t k0 = cur_k;
-            x87_block_n = 0;
-            const size_t n = j.x87_block ? x87_block_run(k0) : x87_run(k0);
-            if (j.x87_block && n) {  // the integer items inside counted themselves (emit_item)
-                if (j.profile)  // the run report counts the block run's x87 instructions
-                    b->x87n.push_back({(uint16_t)(it.in.op & 0x1FF), run_end_op, (uint8_t)(it.in.reg | (it.in.mod == 3 ? 8 | it.in.rm << 4 : 0)),
-                                       run_end_sub, (uint8_t)std::min<size_t>(x87_block_n, 255), run_cand, run_why});
-                cur_k = k0 + (uint32_t)n - 1;
-                j.stats.insns += x87_block_n;
-                j.stats.x87_runs++;
-                j.stats.x87_run_insns += x87_block_n;
-                j.stats.op_words[it.in.op & 0x1FF] += (uint64_t)(g_emit - w0), j.stats.op_n[it.in.op & 0x1FF] += x87_block_n;
-                continue;
-            }
-            cur_k = k0;
-            if (j.profile)
-                b->x87n.push_back({(uint16_t)(it.in.op & 0x1FF), run_end_op, (uint8_t)(it.in.reg | (it.in.mod == 3 ? 8 | it.in.rm << 4 : 0)),
-                                   run_end_sub, (uint8_t)std::min<size_t>(n, 255), run_cand, run_why});
-            if (n) {
-                j.stats.insns += n;
-                j.stats.x87_runs++;
-                j.stats.x87_run_insns += n;
-                j.stats.op_words[it.in.op & 0x1FF] += (uint64_t)(g_emit - w0), j.stats.op_n[it.in.op & 0x1FF] += n;
-                cur_k += (uint32_t)(n - 1);
-                continue;
-            }
-        }
+        settle_rec(it, last);
+        if (j.x87_runs && it.in.op >= 0xD8 && it.in.op <= 0xDF && x87_run_at(it)) continue;
         if (last && is_control_flow(it.in)) {
             if (!emit_branch(*this, it)) {
                 fallback(it);
@@ -539,26 +644,12 @@ bool Compiler::compile()
                 li(R3, EXIT_DISPATCH);
                 b_to(j.exit_);
             }
-            ended = true;
-            break;
+            return true;
         }
         emit_item(it);
     }
-    if (!ended) {  // fell off the end (size limit or undecodable next instruction)
-        if (live_out) flush_rec(); else drop_rec();
-        flush();
-        static_exit(b->end);
-    }
-    j.stats.hot_bytes += (uint32_t)(g_emit - b->code) * 4;
-    b->body_end = (uint32_t)(g_emit - b->code);
-    emit_x87_cold();
-    emit_deferred();
-    emit_stubs();
-    b->words = (uint32_t)(g_emit - b->code);
-    j.code_.used += b->words * 4;
-    return true;
+    return false;
 }
-
 
 }  // namespace jit
 }  // namespace x86

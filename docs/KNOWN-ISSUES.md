@@ -15,7 +15,7 @@
   - two render targets over the same bytes lose one pass;
   - `clear_color`'s whole-surface test does not account for the pitch;
   - the shared depth buffer and clears ignore the rectangle.
-- **APU** (`apu.cpp`):
+- **APU** (`src/hw/apu`):
   - a zero-length SSL segment stalls a stream;
   - envelope states 8-15 never release;
   - the ADPCM cache key misses PSL_START changes.

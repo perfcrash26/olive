@@ -1,4 +1,4 @@
-// Library natives, XGRAPHICS of XDK 5028 (MvC2's build): the swizzle loops
+// Library natives, XGRAPHICS of XDK 5028 (src/titles/mvc2 lists it): the swizzle loops
 #include "hle/native_util.h"
 #include "hle/xdk.h"
 
@@ -8,7 +8,7 @@ namespace x86 {
 namespace hle {
 using namespace x86::jit;
 
-// ---- G7: XGRAPHICS swizzle loops (MvC2 XDK 5028: the two hottest guest blocks, ~2.7 % of core 1). Each native runs
+// ---- G7: XGRAPHICS swizzle loops (XDK 5028: one game's two hottest guest blocks, ~2.7 % of core 1). Each native runs
 // its loop from the head, iteration by iteration in the guest's load / store order, and leaves at the loop's exit
 // with the registers, mm0-mm7, the tag word, the frame cells and the lazy flags the guest code leaves. It stops at an
 // iteration boundary (the state as at the loop head, eip = the head) when the budget ends or a check fails.
@@ -116,7 +116,7 @@ uint32_t native_xgloop_wd(Cpu &c, uint32_t budget)
 #if defined(__powerpc__) || defined(__PPC__)
         // M1: the 64 bytes are two whole cache lines when aligned: zero them (dcbz) so the stores do not read them
         // from memory first (all loads above already happened, so an overlapping source is unaffected)
-        if (!((uintptr_t)D & 31) && jit::native_env().dcbz)
+        if (!((uintptr_t)D & 31))
             __asm__ volatile("dcbz 0,%0\n\tdcbz %1,%0" : : "b"(D), "b"(32) : "memory");
 #endif
         mm[6] = punpckhwd(r2, r3), mm[2] = punpckhwd(r0, r1), mm[4] = punpcklwd(r2, r3);

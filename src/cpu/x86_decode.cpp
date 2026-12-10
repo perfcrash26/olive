@@ -1,3 +1,5 @@
+// x86-32 decoder (x86_decode.h): prefixes, the one-byte and 0F opcode maps, ModRM / SIB / displacement / immediates, and
+// the mnemonic names for logs
 #include "cpu/x86_decode.h"
 #include "cpu/x86_cpu.h"
 

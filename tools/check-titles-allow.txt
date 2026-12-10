@@ -1,0 +1,9 @@
+# Lines outside src/titles that keep a title name on purpose (tools/check-titles.py): "<path>: <text the line contains>"
+# The Cemu gate runs one real game: its kit folder and hashes
+tools/check-all.sh: the Cemu MvC2 check
+tools/check-all.sh: $G/mvc2-rtton
+tools/check-all.sh: check "cemu mvc2"
+# Kit names (the keys of docs/BENCHES.md and the battery logs)
+frontends/wiiu/app/emu_loop.cpp: (kit mvc2aud1)
+src/hw/nv2a/vertex.cpp: console halob2
+src/hw/nv2a/split.cpp: console mvc2b4

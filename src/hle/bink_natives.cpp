@@ -1,5 +1,5 @@
-// Library natives, Bink 1 (RAD, statically linked; Halo's build): the API-level native Bink path (group bink, off by
-// default; src/video/bink_native.cpp decodes)
+// Library natives, Bink 1 (RAD, statically linked; the build src/titles/halo lists): the API-level native Bink path (group bink, off by
+// default; src/host/bink/bink_native.cpp decodes)
 #include "hle/native_util.h"
 #include "hle/bink_natives.h"
 
@@ -7,11 +7,16 @@ namespace x86 {
 namespace hle {
 using namespace x86::jit;
 
-// ---- native Bink (marker binknative, off by default; src/video/bink_native.cpp, scratch/olive-bink-api.md): Halo's
+// ---- native Bink (marker binknative, off by default; src/host/bink/bink_native.cpp, scratch/olive-bink-api.md): a
 // statically linked Bink 1 (RAD 1999, BIKi files). API level, not exact: the guest's Bink keeps its file I/O, audio,
 // timing and HBINK fields; its video decode and its 32-bit full-frame copy are replaced by FFmpeg's decoder on a host
 // thread (the guest's YUV planes are no longer written). Each native checks its call site (the return address) and
 // charges a fixed count of guest instructions.
+namespace {
+const olive::bink::Hooks *g_bink_hooks;  // bink_set_hooks
+}
+void bink_set_hooks(const olive::bink::Hooks *hooks) { g_bink_hooks = hooks; }
+const olive::bink::Hooks *bink_hooks() { return g_bink_hooks; }
 constexpr uint32_t BINK_CHARGE = 2000;
 inline uint32_t bink_charge(uint32_t budget) { return budget < BINK_CHARGE ? (budget ? budget : 1) : BINK_CHARGE; }
 // ExpandBink (0x1bf9c0, stdcall, 14 arguments) from BinkDoFrame (ebx = the HBINK, return 0x1b7e29). Arguments: 1-2 the
@@ -19,7 +24,7 @@ inline uint32_t bink_charge(uint32_t budget) { return budget < BINK_CHARGE ? (bu
 // data, 11 key frame, 12-14 state and flags
 uint32_t native_bink_expand(Cpu &c, uint32_t budget)
 {
-    const olive::bink::Hooks *bk = jit::native_env().bink;
+    const olive::bink::Hooks *bk = g_bink_hooks;
     if (!bk) return 0;
     Memory &m = *c.mem;
     const uint32_t sp = c.r[ESP];
@@ -42,7 +47,7 @@ uint32_t native_bink_expand(Cpu &c, uint32_t budget)
 // is what bink_native.cpp reproduces)
 uint32_t native_bink_copy32(Cpu &c, uint32_t budget)
 {
-    const olive::bink::Hooks *bk = jit::native_env().bink;
+    const olive::bink::Hooks *bk = g_bink_hooks;
     if (!bk) return 0;
     Memory &m = *c.mem;
     const uint32_t sp = c.r[ESP];
@@ -81,7 +86,7 @@ uint32_t native_bink_copy32(Cpu &c, uint32_t budget)
 // memory or the caller's own IO, not a name); the guest's code then runs (refused)
 uint32_t native_bink_open(Cpu &c, uint32_t)
 {
-    const olive::bink::Hooks *bk = jit::native_env().bink;
+    const olive::bink::Hooks *bk = g_bink_hooks;
     Memory &m = *c.mem;
     const uint8_t *S = m.translate(c.r[ESP], 12);
     if (!bk || !S) return 0;
@@ -97,7 +102,7 @@ uint32_t native_bink_open(Cpu &c, uint32_t)
 // BinkClose (0x1b9180, stdcall HBINK): the decoder stops; the guest's code then runs (refused)
 uint32_t native_bink_close(Cpu &c, uint32_t)
 {
-    const olive::bink::Hooks *bk = jit::native_env().bink;
+    const olive::bink::Hooks *bk = g_bink_hooks;
     const uint8_t *S = c.mem->translate(c.r[ESP], 8);
     if (bk && S) bk->close(ld32(S + 4));
     return 0;

@@ -1,12 +1,12 @@
-// The native Bink path's interface between the JIT natives (src/jit/natives.cpp: they recognize the guest's statically
-// linked Bink routines) and the decoder (src/video/bink_native.cpp: FFmpeg's `bink` decoder on a host thread). The
+// The native Bink path's interface between the JIT natives (src/hle/bink_natives.cpp: they recognize the guest's statically
+// linked Bink routines) and the decoder (src/host/bink/bink_native.cpp: FFmpeg's `bink` decoder on a host thread). The
 // frontend connects the two (marker binknative). Layers: common, so neither side includes the other.
 #pragma once
 #include <cstdint>
 
 namespace olive::bink {
 
-// The lookup tables and constants of the guest's 32-bit YUV-to-RGB converter (Halo's BINK32, scratch/olive-bink-api.md),
+// The lookup tables and constants of the guest's 32-bit YUV-to-RGB converter (Bink 1's BINK32, scratch/olive-bink-api.md),
 // read from guest RAM on every copy: the native conversion uses the guest's own numbers, lane by lane, so the pixels
 // equal the guest converter's for the same YUV planes.
 struct Tables {

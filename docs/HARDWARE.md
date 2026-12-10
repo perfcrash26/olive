@@ -15,7 +15,7 @@ nxdk_pgraph_tests goldens) unless the note says otherwise.
   the hardware's, not the exact one.
 - **EMMS** sets TOP = 0.
 - **SSE:** conversions to integer never raise DE.
-- **Exactness:** the x87 fast path is exact only with precision control 53 and the guards in `x87_fast.cpp`. C1 and
+- **Exactness:** the x87 fast path is exact only with precision control 53 and the guards in `src/jit/x87/fast.cpp`. C1 and
   PE come from the exact rounding error, because qemu and Cemu lack FPSCR.FR.
 
 ## Xbox kernel / nxdk

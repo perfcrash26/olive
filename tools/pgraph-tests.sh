@@ -30,10 +30,10 @@ docker --context "${CTX:-desktop-linux}" run --rm -e OLIVE_TRACE_ALLOC -e OLIVE_
   set -e
   export SF=/src/third_party/softfloat/source
   /src/tools/build-softfloat.sh
-  cd /tmp && for s in \$(/src/tools/srcs.sh cpu jit core video) frontends/host/olive_run; do echo \$s; done |
+  cd /tmp && for s in \$(/src/tools/srcs.sh cpu jit machine gpu) frontends/host/olive_run; do echo \$s; done |
     xargs -P8 -I{} sh -c 'mkdir -p /tmp/o/\$(dirname {}) && g++ -std=c++17 -O2 -g -I/src/src -I/src/src/cpu/softfloat_platform -I\$SF/include -I\$SF/8086 -c /src/{}.cpp -o /tmp/o/{}.o'
-  g++ -o /tmp/xbox_run \$(find /tmp/o -name '*.o') /tmp/libsoftfloat.a
-  /tmp/xbox_run /fs/cdrom0/default.xbe $LIMIT --fs /fs > /fs/run.log 2>&1 || true
+  g++ -o /tmp/olive_run \$(find /tmp/o -name '*.o') /tmp/libsoftfloat.a
+  /tmp/olive_run /fs/cdrom0/default.xbe $LIMIT --fs /fs > /fs/run.log 2>&1 || true
   grep -a '^\[pgraph\]\|^\[mcpx\]\|not supported\|not implemented\|fault\|unimplemented' /fs/run.log | sort | uniq -c | sort -rn | head -20
   grep -av '^\[nv2a\]\|^\[pgraph\]' /fs/run.log | tail -4
 " 2>&1 | grep -v "^/src/third_party"

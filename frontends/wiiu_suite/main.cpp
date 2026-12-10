@@ -1,4 +1,4 @@
-// Wii U gate suite: runs every gate in /vol/content/gates.txt back to back (xbox/gate.h), first with the JIT, then
+// Wii U gate suite: runs every gate in /vol/content/gates.txt back to back (test/gate.h), first with the JIT, then
 // with the interpreter, plus the Wii U-only gates in gates-wiiu.txt (GX2 renderer, JIT pass only). Logs one GATE
 // line per gate and engine over UDP ([olive] tag), then "SUITE p/n passed". The gates run on a thread on the codegen
 // core (JIT code may only run there); the main thread shows the running gate's framebuffer (WHBGfx, no SDL).
@@ -40,9 +40,9 @@
 #include <vector>
 
 #include "jit/jit.h"
-#include "core/gate.h"
-#include "core/machine.h"
-#include "video/nv2a_gx2.h"
+#include "test/gate.h"
+#include "machine/machine.h"
+#include "host/gx2/gx2_renderer.h"
 
 static void guest_log(const char *) {}
 static uint64_t ms_since(uint64_t t) { return OSTicksToMilliseconds(OSGetSystemTime() - t); }

@@ -1,7 +1,7 @@
 // Wii U controllers -> the Xbox gamepad on port 1 (replaces SDL's game controller): the GamePad (VPAD) and any Pro
 // Controller or Classic Controller (KPAD), merged. Face buttons by label (Wii U A = Xbox A).
 #pragma once
-#include "core/usb.h"
+#include "hw/usb/xid_pad.h"
 
 namespace pad_wiiu {
 void init();               // after WHBProcInit

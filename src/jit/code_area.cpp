@@ -1,5 +1,15 @@
 // The code area (Wii U codegen region / host mmap): allocation and W^X switching
-#include "jit/jit_internal.h"
+#include <stdint.h>
+
+
+#if defined(__WIIU__)
+#include <coreinit/cache.h>
+#include <coreinit/codegen.h>
+#else
+#include <sys/mman.h>
+#endif
+
+#include "jit/jit.h"
 
 namespace x86 {
 namespace jit {

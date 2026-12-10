@@ -1,4 +1,4 @@
-// APU voice processor test (xbox/apu.cpp): voices set up through the PIO methods as DirectSound does, frames run,
+// APU voice processor test (hw/apu/apu.cpp): voices set up through the PIO methods as DirectSound does, frames run,
 // the mix measured. Run: tests/apu/run.sh
 #include <math.h>
 #include <stdio.h>
@@ -6,7 +6,7 @@
 
 #include <vector>
 
-#include "core/machine.h"
+#include "machine/machine.h"
 
 namespace {
 using olive::Machine;
@@ -20,22 +20,22 @@ void check(bool ok, const char *what, double got, double want)
     if (!ok) fails++;
 }
 
-void method(Machine &m, uint32_t mth, uint32_t arg) { m.apu_write(VP + mth, 4, arg); }
+void method(Machine &m, uint32_t mth, uint32_t arg) { m.apu.write(VP + mth, 4, arg); }
 
 void wr16(Machine &m, uint32_t pa, int16_t v) { uint8_t *p = m.phys_ptr(pa, 2); p[0] = (uint8_t)v; p[1] = (uint8_t)(v >> 8); }
 
 void setup(Machine &m)
 {
-    m.apu_write(APU + 0x202C, 4, VOICES);  // VPVADDR
-    m.apu_write(APU + 0x2030, 4, SGE);     // VPSGEADDR
-    m.apu_write(APU + 0x115C, 4, NOTIFY);  // FENADDR
-    for (uint32_t top : {0x2054u, 0x2060u, 0x206Cu}) m.apu_write(APU + top, 4, 0xFFFF);
+    m.apu.write(APU + 0x202C, 4, VOICES);  // VPVADDR
+    m.apu.write(APU + 0x2030, 4, SGE);     // VPSGEADDR
+    m.apu.write(APU + 0x115C, 4, NOTIFY);  // FENADDR
+    for (uint32_t top : {0x2054u, 0x2060u, 0x206Cu}) m.apu.write(APU + top, 4, 0xFFFF);
     for (uint32_t pg = 0; pg < 64; pg++) {  // SGE: buffer page n -> DATA + n * 4096
         method(m, 0x804, pg);
         method(m, 0x808, DATA + pg * 4096);
     }
-    m.apu_write(APU + 0x2000, 4, 0x18);  // SECTL: counting
-    m.apu_keep_output = true;
+    m.apu.write(APU + 0x2000, 4, 0x18);  // SECTL: counting
+    m.apu.keep_output = true;
 }
 
 // a 2D voice on bins 0 / 1 at full volume; fmt flags OR'd into a mono-or-stereo layout
@@ -58,9 +58,9 @@ void start_voice(Machine &m, uint32_t v, uint32_t fmt, uint32_t ebo, int16_t pit
 
 std::vector<int16_t> run(Machine &m, unsigned frames)
 {
-    m.apu_out.clear();
-    for (unsigned i = 0; i < frames; i++) m.apu_frame();
-    return m.apu_out;
+    m.apu.out.clear();
+    for (unsigned i = 0; i < frames; i++) m.apu.frame();
+    return m.apu.out;
 }
 
 // zero crossings of the left channel -> frequency; RMS
@@ -77,7 +77,7 @@ void measure(const std::vector<int16_t> &o, double &freq, double &rms)
     rms = sqrt(sum / n);
 }
 
-bool voice_active(Machine &m, uint32_t v) { return (m.apu_rd32(VOICES + v * 0x80 + 0x54) >> 21) & 1; }
+bool voice_active(Machine &m, uint32_t v) { return (m.apu.rd32(VOICES + v * 0x80 + 0x54) >> 21) & 1; }
 
 // IMA ADPCM encoder for the test data (Xbox block layout, mono: 4-byte header, 32 bytes of nibbles, 65 samples)
 void adpcm_encode(Machine &m, uint32_t at, const std::vector<int16_t> &pcm)
@@ -181,7 +181,7 @@ int main()
         check(!voice_active(m, 104), "one-shot: off after the end", voice_active(m, 104), 0);
         uint8_t status = m.phys_ptr(NOTIFY + 16 * (2 + 104 * 4) + 15, 1)[0];
         check(status == 1, "one-shot: notifier 0 done", status, 1);
-        check((m.apu_read(APU + 0x1000, 4) & 0x60) == 0x60, "one-shot: ISTS voice interrupt bits", m.apu_read(APU + 0x1000, 4) & 0x60, 0x60);
+        check((m.apu.read(APU + 0x1000, 4) & 0x60) == 0x60, "one-shot: ISTS voice interrupt bits", m.apu.read(APU + 0x1000, 4) & 0x60, 0x60);
     }
     // 6. release: a looping voice released with rate 10 fades over 160 frames, then stops
     {
@@ -212,7 +212,7 @@ int main()
             static Machine mm[4][2];
             Machine &m = mm[kind][fast];
             setup(m);
-            m.apu_split = true, m.voice_loopfast = fast != 0;
+            m.apu.split = true, m.apu.loopfast = fast != 0;
             uint32_t ebo = 0, fmt = 0;
             if (kind == 1) {
                 std::vector<int16_t> pcm(64 * 4);
@@ -226,8 +226,8 @@ int main()
             start_voice(m, 106, fmt, ebo, pitches[kind]);
             if (kind >= 2) { method(m, 0x2F8, 106); method(m, 0x3A4, kind == 3 ? 5 : 333); }  // LBO inside the buffer
             out[fast] = run(m, 400);
-            pos[fast] = m.apu_rd32(VOICES + 106 * 0x80 + 0x58);  // PAR_OFFSET
-            if (fast) crossed = m.apu_gen_why[4];
+            pos[fast] = m.apu.rd32(VOICES + 106 * 0x80 + 0x58);  // PAR_OFFSET
+            if (fast) crossed = m.apu.gen_why[4];
         }
         char what[64];
         snprintf(what, sizeof what, "K1 loop fast walk exact (case %d)", kind);

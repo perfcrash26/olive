@@ -2,7 +2,7 @@
 # A battery (battery.cfg in the kit's content folder) through Cemu, every run in one container:
 #   tools/cemu-battery.sh <kit.wuhb> <content-dir> <prep-command> [timeout per launch, s]
 # prep-command: run once with CTX and NAME set, copies the game files / state into the container's SD card
-#   (e.g. 'tools/cemu-prep.sh halo .../games/halo .../halo-menu').
+#   (e.g. 'tools/cemu-prep.sh <fsroot> .../games/<game> .../<state dir>').
 # Per launch: up to 3 attempts while Cemu dies at startup (app_lines=0); SHOT <name> lines become screenshots
 # (shot-<name>.png). Output: out/runs/battery-<stamp>/ (run<n>.txt, shots, results.txt with every RESULT line).
 # Claims a host (tools/host.sh) and releases it on exit. Check the results with tools/gate-check.py.

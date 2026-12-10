@@ -1,7 +1,25 @@
 // Native routines and API skips, the JIT's side (native_api.h): the installed tables, the switches, the dispatch
 // from generated code (h_native), the self-check against the interpreter (marker nativecheck). The routines and the
 // title tables: src/hle.
-#include "jit/jit_internal.h"
+#include <stddef.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <algorithm>
+#include <map>
+
+#include "common/log.h"
+#include "cpu/x86_decode.h"
+#include "cpu/x86_interp.h"
+#include "jit/abi.h"
+#include "jit/block.h"
+#include "jit/helpers.h"
+#include "jit/jit.h"
+#include "jit/jit_prof.h"
+#include "jit/x86_facts.h"
+#include "jit/x87/fast.h"
 #include "common/ledger.h"
 #include <cstdarg>
 #include <cstdio>
@@ -10,10 +28,6 @@
 namespace x86 {
 namespace jit {
 
-namespace {
-const NativeEnv g_env_default;
-}
-const NativeEnv &native_env() { return g_h.jit ? g_h.jit->nenv : g_env_default; }
 int native_page_kind(uint32_t ram_off) { return g_h.jit->page_kind(ram_off); }
 void native_invalidate(uint32_t ram_off, uint32_t len) { g_h.jit->invalidate(ram_off, len); }
 
@@ -33,7 +47,7 @@ void Jit::install_api_skips(const ApiSkipDesc *d, size_t n, unsigned default_bit
     }
     api_skip = default_bits;
 }
-// a switch name matches a native by its name, its group, or a group above it ("halo" matches "halo.setrs")
+// a switch name matches a native by its name, its group, or a group above it ("title" matches "title.sub")
 static bool group_match(const std::string &sw, const NativeDesc &d)
 {
     if (sw == d.name || sw == d.group) return true;
@@ -70,7 +84,7 @@ inline const NativeDesc &nd(uint32_t idx) { return g_h.jit->native_desc((int)idx
 std::vector<uint8_t> g_snap;
 const std::vector<uint32_t> *g_trail;
 }  // namespace
-char g_natcheck_msg[64][160];  // queued NATCHECK lines: the frontend prints and clears them (bench_stats)
+char g_natcheck_msg[64][160];  // queued NATCHECK lines: the frontend prints and clears them (bench/stats.cpp)
 volatile uint32_t g_natcheck_n;
 namespace {
 void natcheck_line(const char *fmt, ...)
@@ -174,7 +188,6 @@ uint32_t h_native(Cpu *c, uint32_t idx, uint32_t budget)
 {
     olive::led::Scope led_(olive::led::L_H_NATIVE);
     Jit &j = *g_h.jit;
-    j.x87_sync(*c);  // the MMX natives use Cpu.fpu.st
     j.stats.native_calls++;
     const NativeDesc &d = j.native_desc((int)idx);
     const uint32_t n = j.native_check && idx < MAX_NATIVES && g_checks[idx] < d.check_calls && !(d.flags & NATIVE_NOT_EXACT) ? native_checked(c, idx, budget)

@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdint.h>
-#include "jit/x87_fast.h"
+#include "jit/x87/fast.h"
 extern "C" {
 #include "platform.h"
 #include "softfloat.h"

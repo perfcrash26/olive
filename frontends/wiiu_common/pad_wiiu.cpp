@@ -1,3 +1,5 @@
+// Wii U controllers -> the guest pad (pad_wiiu.h): the GamePad (VPAD) and every KPAD controller read and merged, and
+// the save-state hotkey
 #include "pad_wiiu.h"
 
 #include <padscore/kpad.h>

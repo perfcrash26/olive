@@ -12,7 +12,6 @@ namespace x86 {
 namespace hle {
 using namespace x86::jit;
 
-inline bool f32_plain(uint32_t b) { const uint32_t e = (b >> 23) & 0xFF; return (e != 0 && e != 0xFF) || !(b & 0x7FFFFFFF); }
 inline float f32(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
 inline uint32_t f32b(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
 // the bytes at p hold JIT code or a watch: the compiled path handles stores there
@@ -66,7 +65,7 @@ inline void stored(const Memory &m, const uint8_t *p, uint32_t len, int kind)
 {
     if (kind == 2) jit::native_invalidate((uint32_t)(p - m.code_base), len);
 }
-inline bool f80_of(double d, F80 &x)  // normal or zero (x87_fast.cpp from_d)
+inline bool f80_of(double d, F80 &x)  // normal or zero (x87/fast.cpp from_d)
 {
     uint64_t b;
     memcpy(&b, &d, 8);
@@ -81,7 +80,7 @@ inline bool f80_of(double d, F80 &x)  // normal or zero (x87_fast.cpp from_d)
     x = F80{(1ull << 63) | ((b & 0xFFFFFFFFFFFFFull) << 11), (uint16_t)(s | (de - 1023 + 16383))};
     return true;
 }
-inline bool f80_d(const F80 &x, double &d)  // F80 -> double when exact and normal (or zero) (x87_fast.cpp to_d)
+inline bool f80_d(const F80 &x, double &d)  // F80 -> double when exact and normal (or zero) (x87/fast.cpp to_d)
 {
     const unsigned e = x.se & 0x7FFF;
     const uint64_t s = (uint64_t)(x.se >> 15) << 63;

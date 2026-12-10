@@ -1,5 +1,5 @@
-// Host gate runner: xbox_gate <content-dir> <work-dir> [-v] [gate-name...]
-// Runs tests/gates/gates.txt style gates (xbox/gate.h); prints one GATE line each and exits 0 when all pass.
+// Host gate runner: olive_gate <content-dir> <work-dir> [-v] [gate-name...]
+// Runs tests/gates/gates.txt style gates (test/gate.h); prints one GATE line each and exits 0 when all pass.
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -8,7 +8,7 @@
 #include <string>
 #include <vector>
 
-#include "core/gate.h"
+#include "test/gate.h"
 
 static bool verbose = false;
 static void log_line(const char *s)
@@ -18,7 +18,7 @@ static void log_line(const char *s)
 
 int main(int argc, char **argv)
 {
-    if (argc < 3) { fprintf(stderr, "usage: xbox_gate content-dir work-dir [-v] [-e interp|jit] [gate...]\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: olive_gate content-dir work-dir [-v] [-e interp|jit] [gate...]\n"); return 2; }
     std::string content = argv[1], work = argv[2];
     std::vector<std::string> only;
     std::string engine = "interp";
