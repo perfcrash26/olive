@@ -128,7 +128,7 @@ struct Canvas {
 void header(Canvas &cv)
 {
     cv.clear();
-    cv.text(MARGIN, 14, "olive  -  Xbox emulator (Exp4)", ACCENT);
+    cv.text(MARGIN, 14, "olive  -  Xbox emulator (" OLIVE_VERSION ")", ACCENT);  // CMake OLIVE_VERSION (build-wiiu.sh VERSION=)
     cv.rect(MARGIN, 50, W - 2 * MARGIN, 2, DIM);
 }
 }  // namespace
