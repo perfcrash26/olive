@@ -17,7 +17,7 @@ add_executable(olive ${OLIVE_APP_SRC} ${OLIVE_BENCH_SRC}
 target_include_directories(olive PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${CMAKE_CURRENT_SOURCE_DIR}/..)
 target_compile_options(olive PRIVATE ${OLIVE_CXX})
 set(OLIVE_VERSION "dev" CACHE STRING "version shown on the game menu, e.g. Exp5 (tools/build-wiiu.sh: VERSION=)")
-# a build with logging is never the release: VERSION=Exp5 without RELEASE=1 shows Exp5_diag (README: Release builds)
+# a build with logging is never the release: VERSION=Exp5 without RELEASE=1 shows Exp5_diag
 set(OLIVE_VERSION_SHOWN "${OLIVE_VERSION}")
 if(NOT OLIVE_RELEASE AND OLIVE_VERSION MATCHES "^Exp" AND NOT OLIVE_VERSION MATCHES "_diag$")
     set(OLIVE_VERSION_SHOWN "${OLIVE_VERSION}_diag")

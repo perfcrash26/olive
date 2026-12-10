@@ -21,7 +21,7 @@ Everything olive knows about this game alone. Generic code reaches it only throu
 - Quirk `Q_XBE_REMAP`: it claims fixed physical memory under its image (XPhysicalAlloc at 0x61000 and 0x3a6000), so
   the image goes on other pages.
 - Play builds: `spinskip` and `binknative` come from the game folder's `markers.txt` today; profile defaults for
-  them are a later, not hash-neutral step (docs/TITLES.md "Next").
+  them are a later, not hash-neutral step.
 
 ## Facts the generic code was measured or fixed on
 

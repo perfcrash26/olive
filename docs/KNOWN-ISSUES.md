@@ -35,6 +35,8 @@
   another 0.5 s per load and 1.6 s per boot (kit mvc2ld1, deterministic) but changes guest timing.
 - **Save states made before 731b543** (e.g. save-3826 / save-4566) hold MvC2's failed DirectMusic init: no sound
   effects after loading them. Boot fresh for effects.
+- **Sound effects slow MvC2 fights (Exp5.1):** with effects playing, live fights run slower and the sound has
+  gaps ([BENCHES](BENCHES.md), 2026-12-10). Cause not measured yet.
 - **Halo below full speed:** the stretcher plays its audio at 50..70 % tempo (same pitch); fast dialogue is hard
   to follow until Halo runs faster.
 - **Peaks at 32767** in Halo's intro windows: clipping in the game's mix or in the summed sources, not checked.
@@ -53,11 +55,13 @@
 - Halo's opening cutscene in Cemu shows a diagonal light wedge over the stars. Not checked on the console.
 
 ## Tests and tools
-- **Cemu audio-hash flake:** one Cemu MvC2 check gave `apu f7bcff0a` (578176 words) instead of `4a1ca65b`
-  (578112 words). The display hash and a rerun matched. The hashed audio stretch ends at a wall-clock-dependent
-  point, because the report reads the mix buffer while the APU is still producing.
-  - Fix: hash a fixed number of samples.
-  - Until then, `tools/check-all.sh` reruns once on that value.
+- **Cemu display hash at vblank 361:** the same binary gives `0adcc758` or `873172ca` in Cemu (which of two frames
+  is on screen at that vblank: timing); `tools/check-all.sh` accepts both. A third value (`46b6fea3` was seen once)
+  means: rerun the Cemu MvC2 row alone. The console's v361 does not vary. (The old audio-hash flake is fixed: the
+  hash covers a fixed 576000 words.)
+- **Console v4500 in MvC2 mash runs:** one P4 mash run (2026-12-10) gave v4500 `314269b8` instead of `0288f0e7`
+  with v361..v2700 and the audio identical; the same build gave `0288f0e7` four times. A late-frame timing variant
+  on the console; v361..v2700 stay the strict checks.
 - **Duplicate gates:** `fpbench_c` and `mb_x87_c` duplicate other gates since the inline x87 option was retired.
 - **Sampler:** its per-opcode attribution scans every block per sample (~30 s at the end of a Halo profile run).
   It needs a sorted block index.

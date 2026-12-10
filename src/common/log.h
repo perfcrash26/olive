@@ -1,7 +1,7 @@
 // olive's library logging: a channel and a level per line, one sink set by the frontend. The default
 // sink writes the line to stderr unchanged (host tools); frontends may route it elsewhere (the Wii U app: UDP).
 // Machine::logf stays the per-machine hook for lines the frontends always show ([xbe], [kernel] summaries).
-// OLIVE_RELEASE=1 (the release build, README "Release builds") turns log() / logv() and Machine::logf into no-ops.
+// OLIVE_RELEASE=1 (the release build) turns log() / logv() and Machine::logf into no-ops.
 #pragma once
 #include <cstdarg>
 

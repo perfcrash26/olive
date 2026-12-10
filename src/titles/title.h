@@ -2,7 +2,7 @@
 // lives under src/titles/<title>/ (its natives, API skips, switches and quirks); generic code sees only this header.
 // The machine finds the running title's profile by the XBE certificate's title id (find_title) and installs its
 // native routines and API skips into the JIT; generic code asks the profile about behaviour (has(Quirk)) instead of
-// naming a game. A title without a profile runs with the generic emulator only. docs/TITLES.md: adding a title.
+// naming a game. A title without a profile runs with the generic emulator only.
 #pragma once
 #include <stddef.h>
 #include <stdint.h>

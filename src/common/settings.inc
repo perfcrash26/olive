@@ -1,7 +1,7 @@
 // olive's switches, the one table. Kinds: MARKER = a content marker file in the kit's content folder
 // or a word on a battery run= line (the Wii U app); KEY = a key=value word on a battery run= line; ENV = an
 // environment variable (host tools, PC / PPC tests). tools/check-settings.py fails when code reads a switch that is
-// not here (or the table lists one nothing reads); tools/check-settings.sh --doc writes docs/SETTINGS.md from it.
+// not here (or the table lists one nothing reads).
 // A title's own markers are in src/titles/<title>/settings.inc (read the same way; profile.cpp's TitleSwitch table).
 // SWITCH(kind, name, owner, description)
 

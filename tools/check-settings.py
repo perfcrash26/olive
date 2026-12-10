@@ -1,8 +1,7 @@
 #!/usr/bin/env python3
 # Checks src/common/settings.inc and the titles' src/titles/<title>/settings.inc against the code: every marker("x"),
 # g_run_keys key, getenv("OLIVE_*") read and TitleSwitch row must be in the tables, and every table entry must be read
-# somewhere; a TitleSwitch must name a native or group of its own title's table. With --doc it also writes
-# docs/SETTINGS.md from the tables. Run in Docker: tools/check-settings.sh
+# somewhere; a TitleSwitch must name a native or group of its own title's table. Run in Docker: tools/check-settings.sh
 import glob, re, subprocess, sys, os
 os.chdir(os.path.join(os.path.dirname(__file__), ".."))
 tabfiles = ["src/common/settings.inc"] + sorted(glob.glob("src/titles/*/settings.inc"))
@@ -28,15 +27,5 @@ listed = {(k, n) for k, n, _, _ in tab}
 for k, n in sorted(used - listed): print(f"NOT IN TABLE  {k} {n}"); bad = 1
 for k, n in sorted(listed - used): print(f"NOT READ      {k} {n}"); bad = 1
 if len(listed) != len(tab): print("DUPLICATE entries in the table"); bad = 1
-if "--doc" in sys.argv:
-    kinds = {"MARKER": "Content markers (Wii U app): a file of this name in the kit's content folder, or a word on a battery `run=` line",
-             "KEY": "Run keys (Wii U app): `key=value` words on a battery `run=` line",
-             "ENV": "Environment variables (host tools, PC / PPC tests)"}
-    out = ["# olive settings", "", "Generated from `src/common/settings.inc` and `src/titles/*/settings.inc` by `tools/check-settings.sh --doc`; edit the tables, not this file.", "",
-           "Release builds (`RELEASE=1 tools/build-wiiu.sh`, CMake `OLIVE_RELEASE`; README \"Release builds\") compile out the logging, the bench code and the profiling: their markers and run keys (area `bench`, the statistics and diagnostics lines, `cardlog`, `ledger`, `sampler`, `jitprof`, `forms`, ...) then do nothing.", ""]
-    for k in ("MARKER", "KEY", "ENV"):
-        out += [f"## {kinds[k]}", "", "| name | area | what it does |", "|---|---|---|"]
-        out += [f"| `{n}` | {o} | {d.replace('|', '/')} |" for kk, n, o, d in tab if kk == k] + [""]
-    open("docs/SETTINGS.md", "w").write("\n".join(out))
 print(f"SETTINGS {len(tab)} switches, {len(used)} read in code: {'FAIL' if bad else 'ok'}")
 sys.exit(bad)

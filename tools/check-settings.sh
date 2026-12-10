@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# tools/check-settings.py in Docker (the switch table against the code; --doc writes docs/SETTINGS.md)
+# tools/check-settings.py in Docker (the switch table against the code)
 # A git worktree made in Docker (.git a file naming /p/<repo>/.git/worktrees/...): the parent folder is mounted at /p
 # read-only, so git in the container finds the repository
 cd "$(dirname "$0")/.." || exit 1

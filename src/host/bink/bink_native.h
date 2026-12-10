@@ -3,7 +3,7 @@
 // it with FFmpeg's `bink` decoder (LGPL 2.1+, built by tools/ffmpeg) a few frames ahead of the guest and converts them
 // with the guest's own YUV tables. The copy waits for the exact frame the guest decoded, so a boot run's frames are
 // deterministic. Without FFmpeg (host builds) available() is false and every hook refuses: the guest code runs.
-// Interface for the natives: common/bink_api.h. Design and guest API: scratch/olive-bink-api.md, docs/DESIGN.md.
+// Interface for the natives: common/bink_api.h.
 #pragma once
 #include "common/bink_api.h"
 #include <cstdint>

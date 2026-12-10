@@ -2,7 +2,7 @@
 // its first 16 bytes) and replaces by host code. The JIT owns the mechanism and knows no title: the routines and
 // their tables live in src/hle (library natives: XDK / Bink code shared by the titles built with that library;
 // title natives: src/titles/<title>/), and the machine installs the running title's tables
-// (Jit::install_natives / install_api_skips, from src/titles/title.h). docs/JIT.md "Natives and API skips".
+// (Jit::install_natives / install_api_skips, from src/titles/title.h).
 //
 // A native runs with the same results as the guest code, bit for bit (registers, lazy flags, x87 / MMX, XMM, MXCSR,
 // guest RAM), or refuses (returns 0) before changing anything: the compiled guest code then runs. NATIVE_NOT_EXACT

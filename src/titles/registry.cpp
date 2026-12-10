@@ -1,5 +1,5 @@
 // The title registry (title.h): every title's profile, in a fixed order. Adding a title: its folder under src/titles,
-// one line here, its files in src/sources.list (docs/TITLES.md)
+// one line here, its files in src/sources.list
 #include "titles/title.h"
 #include "jit/jit.h"
 

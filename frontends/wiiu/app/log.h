@@ -1,5 +1,5 @@
 // The Wii U app's log: WHBLog* lines go to UDP (WHBLogUdp) and the Cafe OS log, and in bench runs to the card log.
-// Release builds (CMake OLIVE_RELEASE, the published "olive Exp#" apps; README "Release builds") compile every line
+// Release builds (CMake OLIVE_RELEASE, the published "olive Exp#" apps) compile every line
 // out: the log calls below become no-ops that still evaluate their arguments, so no format string is left, and the
 // UDP / Cafe log handlers are never installed.
 #pragma once
