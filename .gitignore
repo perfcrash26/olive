@@ -6,3 +6,4 @@ build*/
 vectors.bin
 .DS_Store
 /out/
+/tools/local.env

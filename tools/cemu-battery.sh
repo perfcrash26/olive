@@ -7,6 +7,7 @@
 # (shot-<name>.png). Output: out/runs/battery-<stamp>/ (run<n>.txt, shots, results.txt with every RESULT line).
 # Claims a host (tools/host.sh) and releases it on exit. Check the results with tools/gate-check.py.
 set -uo pipefail
+. "$(dirname "$0")/host.sh"
 cd "$(dirname "$0")/../../.."
 APP="$1"; CONTENT="$2"; PREP="$3"; TMO="${4:-1800}"
 N=$(grep -c '^run=' "$CONTENT/battery.cfg")
@@ -25,7 +26,7 @@ trap 'cemu_release "$CLAIM" >/dev/null; $D rm -f "$NAME" >/dev/null 2>&1' EXIT
 SD=/home/cemu/.local/share/Cemu/sdcard/wiiu/olive
 $D rm -f "$NAME" >/dev/null 2>&1
 $D run -d --name "$NAME" --platform linux/amd64 --shm-size 1g --init -e CEMU_CODEGEN_STRICT=1 \
-  cemu-codegen:latest sleep infinity >/dev/null || exit 1
+  "$CEMU_IMAGE" sleep infinity >/dev/null || exit 1
 $D exec -u 0 "$NAME" mkdir -p "$SD"
 eval "$PREP" || { echo "prep failed"; exit 1; }
 $D exec -u 0 "$NAME" sh -c "rm -f $SD/$ID.nxt $SD/$ID.pnd; touch $SD/battery-norelaunch; chown -R cemu $SD"

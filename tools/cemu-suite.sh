@@ -2,6 +2,7 @@
 # Build the Wii U suite and run it in Cemu (console-faithful codegen image): tools/cemu-suite.sh [engines]
 # engines: e.g. "jit" for a quick JIT-only pass (default: both). Prints the GATE / SUITE lines.
 set -euo pipefail
+. "$(dirname "$0")/host.sh"
 cd "$(dirname "$0")/.."
 ROOT="$(cd ../.. && pwd)"
 SUITE="$ROOT/out/olive/suite"

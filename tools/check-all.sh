@@ -5,6 +5,7 @@
 # no JIT code-cache flushes), the Cemu suite (JIT).
 # quick: skips the Cemu suite. Prints one summary line per gate and PASS / FAIL at the end.
 set -uo pipefail
+. "$(dirname "$0")/host.sh"
 cd "$(dirname "$0")/.."
 WS="$(cd ../.. && pwd)"
 G=${OLIVE_GAMES:?set OLIVE_GAMES to the folder of game dumps}

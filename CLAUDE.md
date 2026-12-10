@@ -4,6 +4,8 @@
 - **Docker:** everything builds and runs in Docker:
   - Wii U apps: image `olive-wiiu` (`docker/Dockerfile`), `tools/build-app.sh` inside it (README); `tools/build-wiiu.sh`
     wraps it for the workspace (any content folder, output in the workspace's `out/olive`);
+  - `tools/host.sh`: images, games folder and Cemu host claims; a workspace sets its own in `tools/local.env` (not
+    in git);
   - images `olive-x86test` / `olive-ppctest` for host tests;
   - `tools/srcs.sh` + `src/sources.list` is the one source list. Add new files there, not to scripts.
 - **Gates:** `tools/check-all.sh` must print PASS before a commit that touches code:
