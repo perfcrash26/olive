@@ -350,6 +350,102 @@ size_t xmv_check_desc(uint32_t ret, BinkRead rd, void *ctx, jit::NativeDesc out[
     return 1;
 }
 
+// ---- X2b: the frame decode as a native (xmv_natives.h)
+namespace {
+// after CALL_POST: mov edi, [ebp-8]; lea eax, [ebp-0x24]; push eax; call <clock>
+const uint8_t POST2[7] = {0x7d, 0xf8, 0x8d, 0x45, 0xdc, 0x50, 0xe8};
+// the clock's head: mov eax, [abs]; mov edx, [eax+disp]; mov ecx, [esp+4]; mov [ecx+4], edx; test dword [eax+disp], imm
+const uint8_t CLOCK[XMV_CLOCK_HEAD] = {0xa1, 0, 0, 0, 0, 0x8b, 0x90, 0, 0, 0, 0, 0x8b, 0x4c, 0x24, 0x04, 0x89, 0x51, 0x04, 0xf7, 0x80};
+const uint8_t CLOCK_MASK[XMV_CLOCK_HEAD] = {1, 0, 0, 0, 0, 1, 1, 0, 0, 0, 0, 1, 1, 1, 1, 1, 1, 1, 1, 1};
+XmvSite g_site;
+XmvDecodeHook g_decode_hook;
+}  // namespace
+bool xmv_detect_site(BinkRead rd, void *ctx, const BinkRange *exec, size_t n, XmvSite &out, const char **why)
+{
+    out = XmvSite{};
+    const uint32_t ret = xmv_detect_decode(rd, ctx, exec, n, why);
+    if (!ret) return false;
+    const uint8_t *p = rd(ctx, ret - 4, 4 + XMV_SITE_POST);
+    if (!p || memcmp(p + 4 + 12, POST2, sizeof POST2)) {
+        if (why) *why = "the code after the frame decode's return differs";
+        return false;
+    }
+    const uint32_t clock = ret + XMV_SITE_POST + ld32(p + 4 + 0x13);
+    const uint8_t *k = rd(ctx, clock, XMV_CLOCK_HEAD);
+    bool ok = k != nullptr;
+    for (uint32_t i = 0; ok && i < XMV_CLOCK_HEAD; i++) ok = !CLOCK_MASK[i] || k[i] == CLOCK[i];
+    if (!ok) {
+        if (why) *why = "the clock after the frame decode differs";
+        return false;
+    }
+    out.ret = ret, out.entry = ret + ld32(p), out.clock = clock;
+    out.tree[0][0] = ret, out.tree[0][1] = ret + XMV_SITE_POST, out.tree[0][2] = fnv1a(p + 4, XMV_SITE_POST, false);
+    out.tree[1][0] = clock, out.tree[1][1] = clock + XMV_CLOCK_HEAD, out.tree[1][2] = fnv1a(k, XMV_CLOCK_HEAD, false);
+    return true;
+}
+void xmv_set_decode_hook(XmvDecodeHook h) { g_decode_hook = h; }
+void xmv_set_site(const XmvSite &s) { g_site = s; }
+const XmvSite &xmv_site() { return g_site; }
+size_t xmv_decode_desc(const XmvSite &s, BinkRead rd, void *ctx, jit::NativeDesc out[1])
+{
+    if (!s.entry) return 0;
+    const uint8_t *p = rd(ctx, s.entry, 16);
+    if (!p) return 0;
+    static XmvSite keep;  // the descriptor points at its tree
+    keep = s;
+    out[0] = NativeDesc{"xmv_decode", "xmvnative", s.entry, {}, native_xmv_decode, NATIVE_NOT_EXACT | NATIVE_DEFAULT_OFF};
+    memcpy(out[0].sig, p, 16);
+    out[0].tree = &keep.tree[0], out[0].tree_n = 2;
+    return 1;
+}
+// at the decode's entry ([esp] = the return site, [esp+4] = the context; the caller's [ebp+8] = the frame's size)
+uint32_t native_xmv_decode(Cpu &c, uint32_t budget)
+{
+    const XmvSite &s = g_site;
+    if (!g_decode_hook || !s.entry) return 0;
+    Memory &m = *c.mem;
+    const uint32_t sp = c.r[ESP];
+    const uint8_t *S = m.translate(sp, 8), *Z = m.translate(c.r[EBP] + 8, 4);
+    if (!S || !Z || ld32(S) != s.ret) return 0;
+    XmvFrame f;
+    f.ctx = ld32(S + 4);
+    const uint8_t *C = m.translate(f.ctx, 0x108);
+    if (!C) return 0;
+    const uint32_t data = ld32(C + 8);
+    const uint8_t *H = m.translate(data - 4, 4);
+    f.size = ld32(Z);
+    if (!H || f.size != (ld32(H) & 0x1ffff) * 4 + 4 || !(f.data = m.translate(data, f.size))) return 0;
+    f.w = (int)ld32(C + XMV_CTX_W), f.h = (int)ld32(C + XMV_CTX_H);
+    f.mbw = (int)ld32(C + XMV_CTX_MBW), f.mbh = (int)ld32(C + XMV_CTX_MBH);
+    if (f.w <= 0 || f.h <= 0 || f.w > 4096 || f.h > 4096 || f.mbw * 16 < f.w || f.mbh * 16 < f.h || f.mbw * f.mbh > (int)XMV_MAX_MBS) return 0;
+    f.ypitch = 16 * f.mbw, f.uvpitch = 8 * f.mbw;
+    for (int b = 0; b < 6; b++) f.ext |= (uint32_t)(C[XMV_CTX_EXT + b] & 1) << b;
+    f.ext |= (ld32(C + XMV_CTX_SLICES) & 7) << 6;
+    int kind[3];
+    for (int p = 0; p < 3; p++) {
+        f.plane_len[p] = (uint32_t)(p ? 64 : 256) * (uint32_t)(f.mbw * f.mbh);
+        const uint32_t a = ld32(C + XMV_CTX_BACK + 4 * p), r = ld32(C + XMV_CTX_SHOWN + 4 * p);
+        f.plane[p] = m.translate(a, f.plane_len[p]);
+        f.ref[p] = m.translate(r, f.plane_len[p]);
+        if (!f.plane[p] || !f.ref[p] || (kind[p] = store_kind(m, f.plane[p], f.plane_len[p])) == 1) return 0;
+        if (overlaps(a, f.plane_len[p], sp - 0x10000, 0x10008) || overlaps(a, f.plane_len[p], f.ctx, XMV_CTX_PRIVATE[4][1])) return 0;
+        for (int q = 0; q < p; q++)
+            if (overlaps(a, f.plane_len[p], ld32(C + XMV_CTX_BACK + 4 * q), f.plane_len[q])) return 0;
+    }
+    uint32_t charge = 0;
+    const int r = g_decode_hook(c, f, budget, charge);
+    if (!r || !charge || charge > budget) return 0;
+    if (r == 2) {  // not yet (harness): only the time passes
+        c.eip = s.entry;
+        return charge;
+    }
+    for (int p = 0; p < 3; p++) stored(m, f.plane[p], f.plane_len[p], kind[p]);
+    c.r[EAX] = 0, c.r[ECX] = 0, c.r[EDX] = 0;  // dead at the return (xmv_natives.h)
+    c.r[ESP] = sp + 8;
+    c.eip = s.ret;
+    return charge;
+}
+
 uint32_t native_xmv_rgb32_a0(Cpu &c, uint32_t budget) { return xmv_rgb32(c, budget, 0); }
 uint32_t native_xmv_rgb32_aff(Cpu &c, uint32_t budget) { return xmv_rgb32(c, budget, 1); }
 

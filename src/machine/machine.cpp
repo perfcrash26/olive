@@ -152,6 +152,14 @@ void Machine::detect_libraries()
         lib_natives.insert(lib_natives.end(), d, d + x86::hle::xmv_check_desc(ret, rd, this, d));
         logf("[xbe] XMV frame decode returns at %08x: WMV2 check possible (OLIVE_XMVCHECK)", ret);
     }
+    x86::hle::XmvSite site;
+    if (x86::hle::xmv_detect_site(rd, this, exec.data(), exec.size(), site, &xwhy)) {  // X2b
+        x86::jit::NativeDesc d[1];
+        lib_natives.insert(lib_natives.end(), d, d + x86::hle::xmv_decode_desc(site, rd, this, d));
+        logf("[xbe] XMV frame decode at %08x: native WMV2 possible (marker xmvnative)", site.entry);
+    } else if (xwhy)
+        logf("[xbe] XMV frame decode: no native (%s)", xwhy);
+    x86::hle::xmv_set_site(site);
     x86::hle::JcalgBuild jb;
     if (x86::hle::jcalg_detect(rd, this, exec.data(), exec.size(), jb)) {
         x86::jit::NativeDesc d[1];

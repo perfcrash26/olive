@@ -36,6 +36,50 @@ using XmvDecodedHook = void (*)(uint32_t ctx, uint32_t data, uint32_t size);
 void xmv_set_decoded_hook(XmvDecodedHook h);
 uint32_t native_xmv_decoded(Cpu &c, uint32_t budget);
 size_t xmv_check_desc(uint32_t ret, BinkRead rd, void *ctx, jit::NativeDesc out[1]);
+// X2b, native frame decode (marker xmvnative, off by default; not exact: the decoded planes come from FFmpeg's wmv2,
+// everything else the game can observe stays as the guest's decode leaves it). Measured with the guest decoder run to
+// its return on a private RAM copy at every frame (qemu XMVTRACE, HL2 loader and KOTOR, 12-21): it writes the context's
+// back plane set (+0xfc Y, +0x100 U, +0x104 V; a size-8 skip frame copies the shown set there), its own stack below the
+// call's esp and its private state in the context (XMV_CTX_PRIVATE: the bit reader, a frame toggle, macroblock
+// tables); ebx, esi, edi and ebp are kept; it returns with `ret 4`. The native writes the back planes only. Exempt from
+// "exact" (what may differ from a run where the guest decodes; tests/xmv/x2b.sh checks everything else):
+//   - the six plane buffers (both sets);
+//   - the decode's stack below the call's esp (32 KB; dead at the return);
+//   - eax, ecx, edx and the flags at the return: dead there: the caller's next bytes (checked) load eax and call the
+//     player's clock, whose head (checked) loads eax, edx and ecx and runs `test` before any of them is read;
+//   - the context's private ranges (XMV_CTX_PRIVATE): only the guest's decode reads them (with the native on the
+//     guest's decode never runs: every frame is the native's, a frame without a reference copies the shown set).
+// Videos over 1200 macroblocks (640x480) are refused: the private tables were measured at that size.
+struct XmvSite {
+    uint32_t ret = 0, entry = 0, clock = 0;  // the call's return site, the frame decode, the clock the caller calls next
+    uint32_t tree[2][3] = {};                // FNV of [ret, ret + 0x17) and of the clock's head, as loaded
+};
+bool xmv_detect_site(BinkRead rd, void *ctx, const BinkRange *exec, size_t n, XmvSite &out, const char **why);
+constexpr uint32_t XMV_SITE_POST = 0x17, XMV_CLOCK_HEAD = 0x1b;
+// one frame for the hook: the packet (the guest's little-endian words), the context's geometry and both plane sets
+struct XmvFrame {
+    uint32_t ctx = 0;
+    const uint8_t *data = nullptr;
+    uint32_t size = 0;
+    int w = 0, h = 0, mbw = 0, mbh = 0, ypitch = 0, uvpitch = 0;
+    uint32_t ext = 0;              // the context's six flag bytes (bits 0-5) and slice count (bits 6-8), as X2a
+    uint8_t *plane[3] = {};        // the back set: the decode's output (Y, U, V rasters)
+    const uint8_t *ref[3] = {};    // the shown set: the last frame
+    uint32_t plane_len[3] = {};
+};
+// 0: refused (the guest decodes); 1: the frame is in plane[] (written only there): the native returns, charged `charge`;
+// 2: not yet: charge `charge` (at most budget) and stay at the entry with nothing changed (harness slicing)
+using XmvDecodeHook = int (*)(Cpu &c, const XmvFrame &f, uint32_t budget, uint32_t &charge);
+void xmv_set_decode_hook(XmvDecodeHook h);
+void xmv_set_site(const XmvSite &s);
+const XmvSite &xmv_site();
+// the native (group xmvnative, off by default, not exact; signature = the decode's first 16 bytes; call tree = the
+// checked bytes after the return and the clock's head)
+size_t xmv_decode_desc(const XmvSite &s, BinkRead rd, void *ctx, jit::NativeDesc out[1]);
+uint32_t native_xmv_decode(Cpu &c, uint32_t budget);
+constexpr uint32_t XMV_DECODE_CHARGE = 2000;
+constexpr uint32_t XMV_CTX_PRIVATE[5][2] = {{0x0, 0xc}, {0x114, 0x118}, {0x160, 0x170}, {0x220, 0x1610}, {0x1620, 0x1710}};  // [lo, hi)
+constexpr uint32_t XMV_MAX_MBS = 1200;  // guest instructions a native frame costs (as binknative's ExpandBink)
 // decoder context fields (byte-identical player code in every build seen); the planes are rasters, pitch 16 x the
 // macroblock width (Y) and 8 x (U, V), as the RGB32 frame driver reads them
 constexpr uint32_t XMV_CTX_W = 0x40, XMV_CTX_H = 0x44, XMV_CTX_EXT = 0xa0, XMV_CTX_SLICES = 0xa8, XMV_CTX_MBW = 0xdc,
