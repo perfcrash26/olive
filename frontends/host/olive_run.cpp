@@ -34,6 +34,8 @@
 #include "hw/nv2a/stream_hash.h"
 #include "hle/bink_natives.h"
 #include "hle/jcalg_natives.h"
+#include "hle/xmv_natives.h"
+#include "host/xmv/xmv_check.h"
 #include "host/bink/bink_native.h"
 #include "kernel/kernel.h"
 
@@ -1201,6 +1203,29 @@ void env_switches(olive::Machine &m, const Options &o)
                 if (!n.empty()) m.jit->native_switch(n, false);
                 p = e ? e + 1 : p + n.size();
             }
+    // OLIVE_XMVCHECK: X2a, the guest's WMV2 frames decoded again by FFmpeg and compared (a build with FFmpeg)
+    if (getenv("OLIVE_XMVCHECK") && m.jit) {
+        x86::hle::xmv_set_decoded_hook([](uint32_t ctx, uint32_t data, uint32_t size) {
+            olive::Machine &mm = machine();
+            const uint8_t *c = mm.ptr(ctx, 0x110);
+            if (!c) return;
+            olive::xmvchk::Frame f;
+            f.size = size, f.data = mm.ptr(data, size);
+            f.w = (int)x86::ld32(c + x86::hle::XMV_CTX_W), f.h = (int)x86::ld32(c + x86::hle::XMV_CTX_H);
+            for (int b = 0; b < 6; b++) f.ext |= (uint32_t)(c[x86::hle::XMV_CTX_EXT + b] & 1) << b;
+            f.ext |= (x86::ld32(c + x86::hle::XMV_CTX_SLICES) & 7) << 6;
+            f.ypitch = (int)x86::ld32(c + x86::hle::XMV_CTX_YPITCH), f.uvpitch = (int)x86::ld32(c + x86::hle::XMV_CTX_UVPITCH);
+            if (f.w <= 0 || f.h <= 0 || f.ypitch < f.w || f.uvpitch < f.w / 2) return;
+            for (int s = 0; s < 2; s++)
+                for (int p = 0; p < 3; p++) {
+                    const uint32_t a = x86::ld32(c + (s ? x86::hle::XMV_CTX_BACK : x86::hle::XMV_CTX_SHOWN) + 4 * p);
+                    f.plane[s][p] = mm.ptr(a, (uint32_t)(p ? f.uvpitch * (f.h / 2) : f.ypitch * f.h));
+                }
+            olive::xmvchk::frame(f);
+        });
+        m.jit->native_switch("xmvchk", true);
+        printf("[host] xmv check: %s\n", olive::xmvchk::available() ? "on" : "a build without FFmpeg (nothing compared)");
+    }
     // OLIVE_BINK=native | check: as the markers binknative / binkcheck (the Bink 1 build the XBE links, found at load;
     // the decoder needs bink_native.cpp built with FFmpeg: tests/bink/qemu.sh)
     if (const char *bk = getenv("OLIVE_BINK"))
@@ -1355,6 +1380,15 @@ void end_report(olive::Machine &m)
                    (unsigned long long)p[5], (unsigned long long)p[6], (unsigned long long)p[7], (unsigned long long)p[8], (unsigned long long)q[0],
                    (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
         }
+    }
+    if (getenv("OLIVE_XMVCHECK")) {  // X2a: XMVCHECK lines and the totals
+        for (std::string l; olive::xmvchk::next_line(l);) printf("[host] %s\n", l.c_str());
+        olive::xmvchk::Stats x;
+        olive::xmvchk::stats(x);
+        printf("[host] XMVCHECK frames %llu differ %llu errors %llu | rows differ Y %llu U %llu V %llu, max %u | set shown %llu back %llu\n",
+               (unsigned long long)x.frames, (unsigned long long)x.bad, (unsigned long long)x.errors, (unsigned long long)x.rows_bad[0],
+               (unsigned long long)x.rows_bad[1], (unsigned long long)x.rows_bad[2], x.max_diff, (unsigned long long)x.set_hits[0],
+               (unsigned long long)x.set_hits[1]);
     }
     if (getenv("OLIVE_BINK")) {  // the native Bink path's lines and counters
         for (std::string l; olive::bink::next_line(l);) printf("[host] %s\n", l.c_str());

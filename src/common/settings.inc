@@ -117,6 +117,7 @@ SWITCH(KEY, "pipevb", "video", "pipeline: how many vblanks guest time may run pa
 // ---- environment (host tools, PC / PPC tests)
 SWITCH(ENV, "OLIVE_JIT", "host", "olive_run: use the JIT (PowerPC hosts, e.g. qemu-ppc)")
 SWITCH(ENV, "OLIVE_GPU_THREAD", "host", "olive_run: the threaded GPU layout")
+SWITCH(ENV, "OLIVE_XMVCHECK", "host", "olive_run: X2a, every XMV video frame decoded again by FFmpeg wmv2 and its planes compared with the guest's (XMVCHECK lines; a build with FFmpeg: tests/xmv/qemu.sh)")
 SWITCH(ENV, "OLIVE_BINK", "host", "olive_run: native | check, as the markers binknative / binkcheck (a build with FFmpeg: tests/bink/qemu.sh)")
 SWITCH(ENV, "OLIVE_APU_NOCAP", "host", "olive_run: voice jobs read sample memory at render time (marker noapucapture on the Wii U)")
 SWITCH(ENV, "OLIVE_APU_LAG", "host", "olive_run: N = render each APU frame's voice jobs N frames after the walk (the core-0 render thread's lag, deterministic; 0 = same samples as inline)")

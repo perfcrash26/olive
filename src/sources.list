@@ -87,6 +87,7 @@ gpu src/hw/nv2a/gpu_thread
 gpu src/hw/nv2a/pgraph
 gpu src/hw/nv2a/split
 gpu src/host/bink/bink_native
+gpu src/host/xmv/xmv_check
 gpu src/hw/nv2a/primitives
 gpu src/hw/nv2a/vertex
 gpu src/host/sw/raster
