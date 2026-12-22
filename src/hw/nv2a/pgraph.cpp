@@ -203,7 +203,12 @@ void Nv2a::kelvin_method(unsigned subch, uint32_t method, uint32_t param)
     case 0x128: flip_set(28, param); break;  // SET_FLIP_MODULO
     case 0x12C:  // FLIP_INCREMENT_WRITE: the guest finished a frame
         flip_set(20, (flip_get(20) + 1) % std::max(1u, flip_get(28)));
-        guest_flips.fetch_add(1, std::memory_order_relaxed);
+        if (guest_flips.fetch_add(1, std::memory_order_relaxed) + 1 == hash_flip && hash_flip) {  // tests (Q5)
+            if (split_) split_sync();
+            else if (hw && hw->pending()) hw->sync();
+            if (flip_shot_on) surface_shot(flip_shot);  // before the hash is published: a reader of flip_hash sees the shot
+            flip_hash.store(surface_hash() | 1u, std::memory_order_release);  // | 1: never 0 (0 = not yet)
+        }
         break;
     case 0x130:  // FLIP_STALL: the pusher waits (pusher_stalled)
         if (flip_get(28) == 2 && fb_start()) {  // O2b: run on, hold the buffer on screen instead
@@ -469,6 +474,34 @@ void Nv2a::clear_surface(uint32_t param)
         }
     }
     if (!color_done) color_fill(param, x0, y0, x1, y1, nullptr);
+}
+
+// the bound colour surface: where it is in RAM (false: none bound)
+bool Nv2a::surface_at(uint32_t &at, uint32_t &fmt, uint32_t &pitch, uint32_t &w, uint32_t &h)
+{
+    fmt = kelvin_[K_SURFACE_FORMAT >> 2], pitch = kelvin_[K_SURFACE_PITCH >> 2] & 0xFFFF;
+    const uint32_t cv = kelvin_[K_CLIP_V >> 2], ch = kelvin_[K_CLIP_H >> 2];
+    h = (cv & 0xFFFF) + (cv >> 16), w = (ch & 0xFFFF) + (ch >> 16);
+    uint32_t base, limit;
+    if (!(fmt & 0xF) || !pitch || !h || !dma_object(kelvin_[K_DMA_COLOR >> 2], base, limit)) return false;
+    at = (base + kelvin_[K_COLOR_OFFSET >> 2]) & (ram_size - 1);
+    return true;
+}
+
+uint32_t Nv2a::surface_hash()
+{
+    uint32_t at, fmt, pitch, w, h;
+    if (!surface_at(at, fmt, pitch, w, h)) return 0;
+    return surface_fnv(ram + at, shot_span(at, pitch, h, ram_size));
+}
+
+void Nv2a::surface_shot(FrameShot &s)
+{
+    uint32_t at, fmt, pitch, w, h;
+    if (!surface_at(at, fmt, pitch, w, h)) return;
+    // the clip width can exceed what one row holds (a pitch smaller than the clip): the shot keeps the rows' bytes
+    w = std::min(w, pitch / std::max(1u, color_bpp(fmt & 0xF)));
+    take_frame_shot(s, ram, ram_size, at, fmt & 0xF, pitch, w, h);
 }
 
 void Nv2a::color_fill(uint32_t param, int x0, int y0, int x1, int y1, Nv2aBackend *sync_hw)

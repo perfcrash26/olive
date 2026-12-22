@@ -152,6 +152,25 @@ private:
     std::map<uint32_t, Voice> voices_;
     std::vector<VoiceJob> jobs_;
     std::map<uint32_t, uint32_t> epoch_;  // per voice: bumped at voice on and when a segment change drops the ADPCM cache
+    // A1: voices_ / epoch_ entries by pointer, every 16-bit handle (map nodes never move; nothing erases them; a save
+    // state load replaces voices_ and clears both). The map lookups were ~1.5 % of core 1 on a voice-heavy game, which used handles
+    // above 256 (a 256-entry cache missed them: console a1m)
+    static constexpr uint32_t VCACHE = 0x10000;
+    std::vector<Voice *> vptr_ = std::vector<Voice *>(VCACHE);
+    std::vector<uint32_t *> eptr_ = std::vector<uint32_t *>(VCACHE);
+    Voice &voice(uint32_t v)
+    {
+        if (v >= VCACHE) return voices_[v];
+        Voice *&p = vptr_[v];
+        return p ? *p : *(p = &voices_[v]);
+    }
+    uint32_t &epoch(uint32_t v)
+    {
+        if (v >= VCACHE) return epoch_[v];
+        uint32_t *&p = eptr_[v];
+        return p ? *p : *(p = &epoch_[v]);
+    }
+    void vcache_clear() { std::fill(vptr_.begin(), vptr_.end(), nullptr), std::fill(eptr_.begin(), eptr_.end(), nullptr); }
     struct RenderVoice { uint32_t epoch = ~0u; Voice rs; };
     std::map<uint32_t, RenderVoice> render_;
     uint32_t mp_bins_ = 0, mp_seen_ = 0;  // mixbins multipass voices read (last frame, this frame)

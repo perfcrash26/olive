@@ -90,13 +90,13 @@ void Apu::voice_on(uint32_t arg)
         set_voice_link(ante, v);
     }
     wr32(va + V_PAR_OFFSET, rd32(va + V_PAR_OFFSET) & 0xFF000000u);  // CBO = 0
-    Voice &st = voices_[v];
+    Voice &st = voice(v);
     // the SSLs given before VOICE_ON belong to this start (DirectSound sets SSL A, then starts the stream): only the
     // play position resets
     const Voice keep = st;
     st = Voice();
     for (int k = 0; k < 2; k++) st.ssl_base[k] = keep.ssl_base[k], st.ssl_count[k] = keep.ssl_count[k];
-    epoch_[v]++;  // the render side's decode cache for this voice is stale
+    epoch(v)++;  // the render side's decode cache for this voice is stale
     // envelope: the state the method gives, its counter preset
     uint32_t ea = (arg >> 28) & 0xF, count = 0;
     if (ea == ENV_DELAY) count = ((rd32(va + V_ENV0) >> 12) & 0xFFF) * 16;
@@ -155,7 +155,7 @@ void Apu::method(uint32_t m, uint32_t arg)
     case 0x3D8: set_masked(V_PAR_OFFSET, 0xFFFFFF, arg); break;              // current offset
     case 0x3DC: set_masked(V_PAR_NEXT, 0xFFFFFF, arg); break;                // end offset
     case PIO_SSL_A: case PIO_SSL_B: {
-        Voice &st = voices_[cv];
+        Voice &st = voice(cv);
         int k = m == PIO_SSL_B;
         st.ssl_base[k] = arg >> 8;
         st.ssl_count[k] = (uint8_t)arg;

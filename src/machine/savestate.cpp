@@ -202,6 +202,7 @@ template <class A> void Apu::state_regs(A &a)
 template <class A> void Apu::state_voices(A &a)
 {
     if (a.version >= 5) { a.io(frames_); a.io(ssl_page_); a.io(sge_handle_); a.io(voices_); }
+    vcache_clear();  // voices_ may be a new map now
 }
 
 // ---------------------------------------------------------------- the machine
@@ -350,6 +351,7 @@ bool Machine::load_state(const char *path, std::string &err)
     if (mem.code_write) mem.code_write(mem.code_ctx, 0, RAM_SIZE);
     gpu.backend_sync();
     gpu.drop_zeta_clear();  // guest RAM is the state's now
+    gpu.idx_ring.reset();   // D2: the parser has drained (quiesce); a word in the state's push buffer starts at seq 0
     logf("[state] loaded %s: vblank %llu, %llu instructions, %zu threads", path, (unsigned long long)vblanks,
          (unsigned long long)instructions, threads.size());
     return true;

@@ -80,7 +80,7 @@ bool Nv2a::render_method(uint32_t method, uint32_t param)
     // a direct batch takes indices only: immediate vertex data, inline arrays or array changes inside it fetch what
     // it collected (with the state it was collected under) and finish it the usual way
     if (direct_ && method >= 0x1500 && method < 0x1B00 && method != K_BEGIN_END && method != K_ARRAY_ELEMENT16 &&
-        method != K_ARRAY_ELEMENT32 && method != K_DRAW_ARRAYS)
+        method != K_ARRAY_ELEMENT32 && method != K_DRAW_ARRAYS && method != K_OLIVE_IDXREF)
         undirect();
     if (method >= K_TRANSFORM_PROGRAM && method < K_TRANSFORM_PROGRAM + 0x80) {
         sdirty(SW_VP + (vp_load_ % 136) * 4 + ((method >> 2) & 3));
@@ -201,6 +201,9 @@ bool Nv2a::render_method(uint32_t method, uint32_t param)
     }
     case K_ARRAY_ELEMENT16: emit_vertex(param & 0xFFFF); emit_vertex(param >> 16); return true;
     case K_ARRAY_ELEMENT32: emit_vertex(param); return true;
+    case K_OLIVE_IDXREF:  // D2: a draw's indices from the host index ring (out of order or missing: counted, draw dropped)
+        idx_ring.take(param, [this](uint32_t v) { emit_vertex(v); });
+        return true;
     case K_INLINE_ARRAY: inline_array_word(param); return true;
     default: return false;
     }

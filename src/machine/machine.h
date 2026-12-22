@@ -68,7 +68,7 @@ struct XbeInfo {
     uint32_t base = 0, image_size = 0, entry = 0, thunk_table = 0, tls_dir = 0, stack_size = 0;
     std::string title;
     bool debug_keys = false;
-    struct Section { std::string name; uint32_t vaddr, vsize; };
+    struct Section { std::string name; uint32_t vaddr, vsize, flags; };  // flags: the header's (4 = executable)
     std::vector<Section> sections;  // from the headers (the sampler attributes guest samples to them: D3D, DSOUND, .text ...)
 };
 
@@ -150,6 +150,10 @@ public:
     const olive::titles::TitleProfile *title = nullptr;
     uint32_t title_id = 0;
     void install_title();  // the profile's natives and API skips into the JIT (load_xbe / enable_jit, whichever is later), its GPU trap list
+    // library natives found by their code in the loaded XBE (src/hle: Bink 1, bink_detect), installed after the
+    // title's by install_title; detect_libraries runs in load_xbe once the sections are in memory
+    std::vector<x86::jit::NativeDesc> lib_natives;
+    void detect_libraries();
     int xbe_remap_force = -1;  // before load_xbe: 0 / 1 overrides the per-title choice (content marker xberemap)
     uint32_t xbe_phys = 0, xbe_span = 0;
     // after writing guest memory through ptr(): lets the JIT drop blocks compiled from those bytes
@@ -264,6 +268,7 @@ public:
     uint64_t next_vblank = 0, vblanks = 0;
     std::function<void(Machine &)> on_vblank;  // e.g. host screenshots
     std::function<void(Thread &)> on_step;     // before each interpreted instruction (host debugging; slow)
+    std::function<uint64_t(Thread &, uint64_t)> jit_run;  // host testing: runs a slice in place of jit->run (OLIVE_JIT_CHECK)
     // run a guest routine (ISR / DPC) to completion on the interrupt context; false on a fault
     bool call_guest(uint32_t fn, const std::vector<uint32_t> &args);
     bool call_guest_run(uint32_t fn, const std::vector<uint32_t> &args);  // call_guest without the timing
@@ -304,6 +309,7 @@ public:
     uint8_t *ram_host() const { return ram_base_; }
     uint8_t *hle_host() const { return hle_base_; }
     uint8_t *fast_window = nullptr;
+    bool fast_mirror_hole = false;  // window + 0x80000000 .. 0x8FFFFFFF is unmapped (Jit::fm_direct needs it)
     // H1 window views: the platform maps window [off, off + size) of the virtual view onto RAM
     // [ram_off, ...) in 128 KB granules (false: not possible); used for the remapped XBE image with fastmem
     std::function<bool(uint32_t off, uint32_t ram_off, uint32_t size)> fast_remap;

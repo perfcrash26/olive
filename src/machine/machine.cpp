@@ -7,6 +7,11 @@
 #include "common/prof.h"
 
 #include "jit/jit.h"
+#include "hle/bink_natives.h"
+#include "hle/bink_rows.h"
+#include "hle/bink_idct.h"
+#include "hle/bink_wait.h"
+#include "hle/xmv_natives.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -79,7 +84,7 @@ bool Machine::enable_jit()
     if (xbe_remap) xbe_window();  // the image is not at its RAM offset
     kern::enable_fast_calls(*this);
     if (const char *s = getenv("OLIVE_JIT_MAXBLOCK")) jit->max_block_insns = (unsigned)atoi(s);  // debugging
-    jit->overrun = true;  // slices may end a block late (timing only; tests keep exact slices)
+    jit->overrun = !getenv("OLIVE_JIT_EXACT");  // slices may end a block late (timing only; tests keep exact slices)
     jit->profile = getenv("OLIVE_JIT_PROFILE") != nullptr;
     if (const char *s = getenv("OLIVE_JIT_DUMP")) jit->dump_eip = (uint32_t)strtoul(s, nullptr, 16);
     install_title();
@@ -91,11 +96,55 @@ bool Machine::enable_jit()
 
 void Machine::install_title()
 {
-    if (!title) return;
-    gpu.nowait_trap_param = title->signal_traps.param, gpu.nowait_trap_cmd = title->signal_traps.cmd;
+    if (title) gpu.nowait_trap_param = title->signal_traps.param, gpu.nowait_trap_cmd = title->signal_traps.cmd;
     if (!jit) return;
-    jit->install_natives(title->natives, title->natives_n);
-    jit->install_api_skips(title->api_skips, title->api_skips_n, title->api_skip_default);
+    if (title || !lib_natives.empty()) {  // the title's natives, then the libraries found in its XBE
+        std::vector<x86::jit::NativeDesc> all;
+        if (title) all.assign(title->natives, title->natives + title->natives_n);
+        all.insert(all.end(), lib_natives.begin(), lib_natives.end());
+        jit->install_natives(all.data(), all.size());
+    }
+    if (title) jit->install_api_skips(title->api_skips, title->api_skips_n, title->api_skip_default);
+}
+
+// libraries the natives know, found by their code in the loaded image (not by title id): Bink 1
+void Machine::detect_libraries()
+{
+    lib_natives.clear();
+    std::vector<x86::hle::BinkRange> exec;
+    for (const XbeInfo::Section &s : xbe.sections)
+        if (s.flags & 4) exec.push_back({s.vaddr, s.vaddr + s.vsize});
+    auto rd = [](void *ctx, uint32_t va, uint32_t len) -> const uint8_t * { return ((Machine *)ctx)->ptr(va, len); };
+    x86::hle::BinkBuild b;
+    if (x86::hle::bink_detect(rd, this, exec.data(), exec.size(), b)) {
+        x86::jit::NativeDesc d[x86::hle::BINK_NATIVES];
+        lib_natives.insert(lib_natives.end(), d, d + x86::hle::bink_native_descs(b, rd, this, d));
+        logf("[xbe] Bink 1 at %08x (ExpandBink), BINK32 copy %08x, BinkOpen %08x: native Bink possible (marker binknative)", b.expand,
+             b.copy32, b.open);
+        x86::jit::NativeDesc r[x86::hle::BINK_ROW_NATIVES];
+        const size_t nr = x86::hle::bink_row_descs(b, rd, this, r);
+        lib_natives.insert(lib_natives.end(), r, r + nr);
+        logf("[xbe] Bink row loops at %08x / %08x: %zu exact natives (marker binkrows)", b.row[0], b.row[1], nr);
+        x86::jit::NativeDesc id[2];
+        const size_t ni = x86::hle::bink_idct_descs(b, rd, this, id);
+        lib_natives.insert(lib_natives.end(), id, id + ni);
+        if (ni) logf("[xbe] Bink IDCTs at %08x / %08x: %zu exact natives (marker binkidct)", b.idct, b.idct_put, ni);
+        x86::jit::NativeDesc wd[1];
+        if (x86::hle::bink_wait_descs(b, rd, this, wd)) {
+            lib_natives.push_back(wd[0]);
+            logf("[xbe] BinkWait at %08x: its wait as a native (marker binkwait)", b.wait);
+        }
+    } else if (b.why) {
+        logf("[xbe] Bink at %08x (ExpandBink), another build: %s (the guest decodes)", b.expand, b.why);
+    }
+    x86::hle::bink_set_build(b);
+    x86::hle::XmvBuild xb;
+    if (x86::hle::xmv_detect(rd, this, exec.data(), exec.size(), xb)) {
+        x86::jit::NativeDesc d[x86::hle::XMV_NATIVES];
+        lib_natives.insert(lib_natives.end(), d, d + x86::hle::xmv_native_descs(xb, rd, this, d));
+        logf("[xbe] XMV colour converters at %08x / %08x: exact natives possible (marker xmvconv)", xb.conv[0], xb.conv[1]);
+    }
+    x86::hle::xmv_set_build(xb);
 }
 
 #if !OLIVE_RELEASE
@@ -297,8 +346,10 @@ bool Machine::load_xbe(const uint8_t *d, size_t n, std::string &err)
         memset(dst, 0, vsize);
         memcpy(dst, d + raw, rsize < vsize ? rsize : vsize);
         logf("[xbe] section %u %-8s %08x size %06x raw %06x", i, rdstr(u32(h + 20)).c_str(), vaddr, vsize, rsize);
-        xbe.sections.push_back({rdstr(u32(h + 20)), vaddr, vsize});
+        xbe.sections.push_back({rdstr(u32(h + 20)), vaddr, vsize, u32(h)});
     }
+    detect_libraries();
+    install_title();  // again: with the libraries found (the first call, before the image was in memory, had none)
 
     // entry point and kernel thunk table are XOR-encoded with the retail or the debug key
     uint32_t e_enc = u32(0x128), k_enc = u32(0x158);
@@ -560,7 +611,7 @@ void Machine::run_slice(Thread *next, uint64_t (*clk)())
         // the JIT runs up to the end of the slice or the next fault (kernel thunk); the interpreter one step
         uint64_t n = 1;
         const uint64_t t_cpu = clk ? clk() : 0;
-        if (jit) { n = jit->run(c, SLICE - i); if (clk) { const uint64_t d = clk() - t_cpu; cpu_ticks += d, next->run_ticks += d; } }
+        if (jit) { n = jit_run ? jit_run(*next, SLICE - i) : jit->run(c, SLICE - i); if (clk) { const uint64_t d = clk() - t_cpu; cpu_ticks += d, next->run_ticks += d; } }
         else {
             if (on_step) on_step(*next);  // host debugging (olive_run OLIVE_TRACE_FN)
             x86::step(c);

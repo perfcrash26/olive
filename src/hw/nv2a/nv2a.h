@@ -16,6 +16,8 @@
 #include <vector>
 
 #include "hw/device.h"
+#include "common/index_ring.h"
+#include "hw/nv2a/frame_shot.h"
 #include "hw/nv2a/nv2a_backend.h"
 
 namespace olive {
@@ -46,6 +48,9 @@ public:
     bool sync_each_kick = true;
     uint64_t gpu_vs_vertices = 0;
     uint64_t direct_draws = 0, direct_vertices = 0, direct_fallbacks = 0;
+    // D2 (scratch/olive-d2-design.md): index-by-reference draws: a draw call's native puts its indices here and pushes
+    // one K_OLIVE_IDXREF word in their place; render_method takes them back (common/index_ring.h)
+    IndexRing idx_ring;
     void flush_vertex_batch() { undirect(); if (!vbatch_.empty()) run_vertex_batch(); }  // before save states
     uint64_t hw_clears = 0, sw_clears = 0, sw_fallbacks = 0;
     uint32_t sw_clear_fmt = 0, sw_clear_param = 0;  // the last CPU colour clear: surface format word, CLEAR parameter
@@ -186,6 +191,7 @@ public:
     uint64_t irq_lat_ticks = 0, irq_lat_n = 0, stopped_ticks[4] = {}, stopped_n[4] = {};
     std::atomic<uint32_t> edge_t_{0};
     uint32_t stop_kind_ = 0, stop_t_ = 0;
+    unsigned frame_depth = 1;  // frames in flight between parser and submitter (marker gpuframes2: 2; frame_bound.h)
     bool trap_nowait = false;  // D1 experiment (marker trapnowait): the title's signal-only traps skip the submitter wait
     // which traps those are (the profile's TitleProfile::signal_traps, Machine::install_title): parameter equal to
     // nowait_trap_param or its low 5 bits equal to nowait_trap_cmd; ~0u: none
@@ -204,6 +210,17 @@ public:
         return threaded && ((__atomic_load_n(&running_, __ATOMIC_ACQUIRE) && __atomic_load_n(&busy_, __ATOMIC_ACQUIRE)) || split_completions_pending());  // draws alone do not keep an idle guest waiting (audit P1)
     }
     std::function<void()> on_gpu_vblank;  // GPU thread, lock not held: present the frame
+    // tests (Q5): when the pusher reaches the guest's flip number hash_flip (FLIP_INCREMENT_WRITE: a frame done),
+    // the backend's results come back to guest RAM and flip_hash is set to the hash of the colour surface just
+    // finished: a frame chosen by the guest's own work, not by how far the GPU thread got by some vblank. 0: off
+    uint32_t hash_flip = 0;
+    std::atomic<uint32_t> flip_hash{0};
+    // tests (D1d): with flip_shot_on, the same surface's bytes at that moment (FrameShot: tools/frame-compare.py)
+    bool flip_shot_on = false;
+    FrameShot flip_shot;
+    uint32_t surface_hash();
+    bool surface_at(uint32_t &at, uint32_t &fmt, uint32_t &pitch, uint32_t &w, uint32_t &h);
+    void surface_shot(FrameShot &s);  // D1d: the bytes surface_hash covers, with the format and size  // the bound colour surface in guest RAM (FNV-1a over pitch x clip height bytes)
     uint64_t gpu_vblank_no = 0;           // the vblank number on_gpu_vblank is for
     uint64_t gpu_yields = 0, gpu_vblanks = 0, gpu_runs = 0, cpu_lock_waits = 0, status_waits = 0;  // statistics
     // with prof_clock: the GPU thread's time out of its idle wait (busy), the CPU side's time waiting for the lock
@@ -224,6 +241,8 @@ public:
     // submitter, so the guest sees them only after everything before them was drawn.
     struct Split;
     void split_enable(Nv2a &shadow, uint32_t ring_words = 2u << 20);  // before the threads start
+    void split_enable_inline(Nv2a &shadow, uint32_t ring_words = 1u << 20);  // tests (D1a): records run at each commit
+    void split_drain_inline();
     bool split_on() const { return split_ != nullptr; }
     // the submitter thread: runs records until `stop` is set and the parser has stopped with nothing queued
     void split_submit_loop(volatile bool &stop);
@@ -351,7 +370,7 @@ private:
     void split_clear_cpu(uint32_t param, int x0, int y0, int x1, int y1);  // a CPU colour clear, in order on the submitter
     bool split_clear_color(int x0, int y0, int x1, int y1, uint32_t c, uint32_t m);
     void split_kick();
-    uint32_t split_vblank(uint64_t number);  // returns the previous vblank's record count to wait for
+    uint32_t split_vblank(uint64_t number);  // returns the record count to wait for (frame_depth vblanks back)
     void split_exec(const uint32_t *r);  // submitter: one record on this (shadow) object
     void split_exec_stopping(const uint32_t *r);  // submitter while parking: no GX2
     std::vector<Nv2aVtx> split_tris_;    // submitter scratch

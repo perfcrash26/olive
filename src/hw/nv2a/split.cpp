@@ -2,6 +2,7 @@
 // parser (the GPU thread: pusher, methods, state) through a single-producer / single-consumer ring of records in
 // stream order. See nv2a.h ("B1") and scratch/xbox-gpu-split-design.md.
 #include "hw/nv2a/nv2a.h"
+#include "hw/nv2a/frame_bound.h"
 #include "common/fastcopy.h"
 
 #include <stdio.h>
@@ -39,9 +40,10 @@ struct Nv2a::Split {
     std::condition_variable cv_c, cv_p, cv_w;
     std::mutex pmx;  // producers: the parser, and CPU-side syncs (save states, gates) while it stepped aside
     uint32_t rec_at = 0, rec_len = 0;                 // the record being written
-    uint32_t last_vblank_seq = 0;                     // the record count when the previous vblank was queued
+    FrameBound fb;                                    // the record counts at the last vblanks (frame_bound.h)
     std::atomic<uint32_t> last_completion_seq{0};     // the record count after the last report / semaphore / sync
     std::atomic<uint32_t> swake_t{0}, wdone_t{0};      // F4: stamps of the last submitter wake / waiter notify
+    bool inline_sub = false;                          // split_enable_inline: records run at each commit (tests)
 };
 
 uint32_t *Nv2a::state_word(uint32_t i)
@@ -157,6 +159,34 @@ void Nv2a::split_commit()
 {
     ring_commit(*split_, split_records, prof_clock);
     split_->pmx.unlock();
+    if (split_->inline_sub) split_drain_inline();
+}
+
+// D1a: the split without a submitter thread, for the PC: every committed record runs at once on the shadow, on the
+// parser's thread, through split_exec as the submitter would (deterministic: a backend sees the record path's calls
+// in stream order; waits find nothing queued). Timing (frame bound, trap waits) is not exercised
+void Nv2a::split_enable_inline(Nv2a &shadow, uint32_t ring_words)
+{
+    split_enable(shadow, ring_words);
+    split_->inline_sub = true;
+}
+
+void Nv2a::split_drain_inline()
+{
+    Split &s = *split_;
+    Nv2a &S = *s.shadow;
+    for (uint32_t t = s.tail.load(); t != s.head.load();) {
+        const uint32_t *r = &s.buf[t & (s.size - 1)];
+        const uint32_t len = r[0] >> 8;
+        if ((r[0] & 0xFF) != R_PAD) {
+            S.ram_watch = ram_watch, S.fast_decode = fast_decode;
+            S.split_exec(r);
+            if ((r[0] & 0xFF) == R_VBLANK && on_gpu_vblank) gpu_vblank_no = (uint64_t)r[2] << 32 | r[1], on_gpu_vblank();
+            s.done.fetch_add(1);
+        }
+        t += len;
+        s.tail.store(t);
+    }
 }
 
 void Nv2a::split_simple(uint32_t type, std::initializer_list<uint32_t> args)
@@ -444,9 +474,8 @@ void Nv2a::split_kick() { split_simple(R_KICK, {}); }
 uint32_t Nv2a::split_vblank(uint64_t number)
 {
     split_simple(R_VBLANK, {(uint32_t)number, (uint32_t)(number >> 32)});
-    const uint32_t prev = split_->last_vblank_seq;
-    split_->last_vblank_seq = split_->pushed.load();
-    return prev;  // the caller waits for it (split_wait_done) without the lock
+    split_->fb.set_depth(frame_depth);
+    return split_->fb.push(split_->pushed.load());  // the caller waits for it (split_wait_done) without the lock
 }
 void Nv2a::split_wake()
 {

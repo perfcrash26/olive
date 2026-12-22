@@ -74,12 +74,13 @@ void Apu::voice_capture(VoiceJob &j, uint8_t k, uint32_t n0, uint32_t n1)
                         f.cap_off[f.ncap - 1] + f.cap_len[f.ncap - 1] == j.cap_used;
     if ((!extend && f.ncap >= 4) || j.cap_used + n > VoiceJob::CAP_MAX || n > 0xFFFF) { cap_full++; return; }
     uint8_t *d = j.cap + j.cap_used;
-    uint32_t page = ~0u;
-    const uint8_t *host = nullptr;
-    for (uint32_t o = lo; o < hi; o++) {
-        const uint32_t ad = f.stream ? f.phys + o : o, key = ad >> 12;
-        if (key != page) page = key, host = phys_ptr(f.stream ? key << 12 : (rd32(f.sge + key * 8) & 0xFFFFF000u), 4096);
-        *d++ = host ? host[ad & 0xFFF] : 0;
+    for (uint32_t o = lo; o < hi;) {  // A1: a page span at a time (was a byte at a time: ~0.9 % of core 1 on a voice-heavy game)
+        const uint32_t ad = f.stream ? f.phys + o : o, key = ad >> 12, in = ad & 0xFFF;
+        const uint32_t k = std::min(hi - o, 4096 - in);
+        const uint8_t *host = phys_ptr(f.stream ? key << 12 : (rd32(f.sge + key * 8) & 0xFFFFF000u), 4096);
+        if (host) memcpy(d, host + in, k);
+        else memset(d, 0, k);
+        d += k, o += k;
     }
     if (extend) f.cap_len[f.ncap - 1] = (uint16_t)(f.cap_len[f.ncap - 1] + n);
     else f.cap_lo[f.ncap] = lo, f.cap_len[f.ncap] = (uint16_t)n, f.cap_off[f.ncap] = j.cap_used, f.ncap++;
@@ -208,9 +209,17 @@ float Apu::voice_envelope(uint32_t v, uint32_t va)
     default: value = 0.0f; break;
     }
     if (env != ENV_RELEASE && env < ENV_FORCE_RELEASE) level = (uint32_t)(value * 255.0f + 0.5f);
-    wr32(va + V_PAR_STATE, (state & 0x0FFFFFFFu) | env << 28);
-    wr32(va + V_ECNT, (ecnt & 0xFFFF0000u) | (count & 0xFFFF));
-    wr32(va + V_PAR_OFFSET, (poff & 0x00FFFFFFu) | level << 24);
+    auto wr = [&](uint32_t off, uint32_t x) {  // A1: through the mapped block (wr32 looks the page up each time)
+        if (vbp) {
+            uint8_t *q = const_cast<uint8_t *>(vbp) + off;
+            q[0] = (uint8_t)x, q[1] = (uint8_t)(x >> 8), q[2] = (uint8_t)(x >> 16), q[3] = (uint8_t)(x >> 24);
+        } else {
+            wr32(va + off, x);
+        }
+    };
+    wr(V_PAR_STATE, (state & 0x0FFFFFFFu) | env << 28);
+    wr(V_ECNT, (ecnt & 0xFFFF0000u) | (count & 0xFFFF));
+    wr(V_PAR_OFFSET, (poff & 0x00FFFFFFu) | level << 24);
     if (env == ENV_FORCE_RELEASE) { voice_off(v); return 0.0f; }
     return value;
 }
@@ -275,7 +284,9 @@ void Apu::voice_gains(uint32_t v, uint32_t fmt, uint32_t vbin, uint32_t vola, ui
         uint32_t hr = hrtf && b < 4 ? regs_[(VP_BASE + PIO_HRTF_HEADROOM) >> 2] & 7
                                     : regs_[(VP_BASE + PIO_SUBMIX_HEADROOM + 4 * bins[b]) >> 2] & 7;
         j.bins[b] = bins[b];
-        j.gain[b] = ea * attenuate(vols[b]) / (float)(1u << hr);
+        // A1: x * 2^-hr is x / 2^hr exactly (both round the same real value); a multiply, not a divide
+        static const float inv[8] = {1.0f, 0.5f, 0.25f, 0.125f, 0.0625f, 0.03125f, 0.015625f, 0.0078125f};
+        j.gain[b] = ea * attenuate(vols[b]) * inv[hr];
     }
 }
 
@@ -294,7 +305,7 @@ void Apu::voice_advance(uint32_t v, VoiceJob &j)
         return rd32(va + off);
     };
     const uint32_t fmt = rd(V_FMT);
-    Voice &st = voices_[v];
+    Voice &st = voice(v);
     const float ea = voice_envelope(v, va);
     if (!(rd(V_PAR_STATE) & STATE_ACTIVE)) return;  // the envelope ended it
     bool ended = false;
@@ -327,7 +338,7 @@ void Apu::voice_advance(uint32_t v, VoiceJob &j)
             ended = true;
         }
         j.kind = 1;
-        j.epoch = epoch_[v];
+        j.epoch = epoch(v);
         j.fetch[0] = st.f, j.nfetch = 1;
         uint8_t reset_next = 0;
         uint32_t ebo = end_of();
@@ -391,7 +402,7 @@ void Apu::voice_advance(uint32_t v, VoiceJob &j)
                 if (!stream) { ended = true; break; }
                 cbo = 0;
                 st.adpcm_valid = false;
-                epoch_[v]++, reset_next = 1;
+                epoch(v)++, reset_next = 1;
                 if (++st.ssl_seg >= st.ssl_count[st.ssl_index]) {
                     notify(v, st.ssl_index);
                     st.ssl_count[st.ssl_index] = 0;

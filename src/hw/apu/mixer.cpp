@@ -19,7 +19,7 @@ float attenuate(uint32_t vol)
 void Apu::voice_mix(uint32_t v, float mix[NBINS][FRAME], float out[FRAME][2])
 {
     const uint32_t va = voice_addr(v), fmt = rd32(va + V_FMT);
-    Voice &st = voices_[v];
+    Voice &st = voice(v);
     const float ea = voice_envelope(v, va);
     if (!(rd32(va + V_PAR_STATE) & STATE_ACTIVE)) return;  // the envelope ended it
     float s[FRAME][2] = {};

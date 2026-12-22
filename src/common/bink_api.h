@@ -28,6 +28,9 @@ struct Hooks {
                  const uint8_t *guest_yuv);
     void (*close)(uint32_t hbink);  // BinkClose (the guest still closes its side)
     void (*open)(const char *name);  // BinkOpen's file name (null: not a file name): the next video's file
+    // the guest's own full-frame copy returned (check mode: its pixels against the native conversion of the frame the
+    // copy hook saw; otherwise nothing)
+    void (*copied)();
 };
 
 }  // namespace olive::bink

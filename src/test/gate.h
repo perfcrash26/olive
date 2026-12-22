@@ -9,7 +9,7 @@
 // state@N=1 (at vblank N save a state and finish the run in a fresh machine loaded from it: the other checks then
 // test save states), fs=DIR (unpack fs/DIR.tar, built from tests/gates/fs/DIR, into a fresh work folder and use it as the file-system root: cdrom0/ = D:, hdd0/pN/).
 // kind cpu: replay an oracle vectors file; check fail=0.
-// Options apply to both: engine=interp (default) or jit, once the JIT exists. renderer=gx2 / gx2red=1: Wii U suite only
+// Options apply to both: engine=interp (default), jit, or tier2 (the JIT with IR units; OLIVE_FUNIT_HOT). renderer=gx2 / gx2red=1: Wii U suite only
 // (GateRun::setup).
 #pragma once
 #include <stdint.h>
@@ -38,7 +38,7 @@ bool parse_gates(const std::string &text, std::vector<Gate> &out, std::string &e
 class GateRun {
 public:
     // content: folder with the gate files (XBEs, vectors, fs/); work: writable scratch folder
-    // engine: "interp" or "jit" (PowerPC hosts)
+    // engine: "interp", "jit" or "tier2" (PowerPC hosts)
     GateRun(const Gate &g, const std::string &content, const std::string &work, void (*log)(const char *),
             const std::string &engine = "interp");
     ~GateRun();

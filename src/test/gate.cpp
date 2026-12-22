@@ -243,8 +243,14 @@ bool GateRun::make_machine(std::string &why)
     }
     cur_ = this;
     m_->log = on_log;
-    if (engine_ == "jit" && !m_->enable_jit()) { why = "no JIT on this host"; return false; }
+    if ((engine_ == "jit" || engine_ == "tier2") && !m_->enable_jit()) { why = "no JIT on this host"; return false; }
+    if (engine_ == "tier2") {  // tier 2: hot functions as IR units (OLIVE_FUNIT=2, synchronous); OLIVE_FUNIT_HOT: the entry count
+        m_->jit->funit = m_->jit->funit_ir = true;
+        if (const char *h = getenv("OLIVE_FUNIT_HOT")) m_->jit->funit_hot = (unsigned)atoi(h);
+    }
     if (setup) setup(*m_, g_);
+    for (auto &c : g_.checks)  // fliphash@N: the colour surface of the guest's Nth finished frame (Nv2a::hash_flip)
+        if (c.first.compare(0, 9, "fliphash@") == 0) m_->gpu.hash_flip = (uint32_t)strtoul(c.first.c_str() + 9, nullptr, 0);
     m_->vfs.root = root_;
     m_->trace_io = g_.get("trace") == "io";
     for (auto &c : g_.checks)
@@ -345,6 +351,11 @@ void GateRun::finish()
             ok = hashed_ && strtoul(v.c_str(), nullptr, 16) == hash_;
             if (hashed_) snprintf(b, sizeof b, "%s=%08x", k.c_str(), hash_);
             else snprintf(b, sizeof b, "%s not reached (vblanks %llu)", k.c_str(), (unsigned long long)m_->vblanks);
+        } else if (k.compare(0, 9, "fliphash@") == 0) {
+            const uint32_t fh = m_->gpu.flip_hash.load();
+            ok = fh && strtoul(v.c_str(), nullptr, 16) == fh;
+            if (fh) snprintf(b, sizeof b, "%s=%08x", k.c_str(), fh);
+            else snprintf(b, sizeof b, "%s not reached (%u flips)", k.c_str(), m_->gpu.guest_flips.load());
         } else if (k.compare(0, 4, "ref@") == 0) {
             ok = hashed_ && ref_err_.empty() && ref_over_ <= ref_allow_;
             if (!ref_err_.empty()) snprintf(b, sizeof b, "%s: %s", k.c_str(), ref_err_.c_str());
@@ -374,15 +385,17 @@ void GateRun::finish()
         why += why.empty() ? "" : "; ";
         why += "stopped with exit=" + std::to_string(m_->exit_code);
     }
-    char b[240];
+    char b[320];
     int n = snprintf(b, sizeof b, "%llu instructions, %llu vblanks", (unsigned long long)m_->instructions,
                      (unsigned long long)m_->vblanks);
     if (m_->jit) {
         const auto &s = m_->jit->stats;
-        snprintf(b + n, sizeof b - n, ", jit %llu blocks %llu insns %llu fallback %llu steps %llu links %llu inval %llu dispatches",
+        n += snprintf(b + n, sizeof b - n, ", jit %llu blocks %llu insns %llu fallback %llu steps %llu links %llu inval %llu dispatches",
                  (unsigned long long)s.blocks, (unsigned long long)s.insns, (unsigned long long)s.fallback_insns,
                  (unsigned long long)s.interp_steps, (unsigned long long)s.links, (unsigned long long)s.invalidations,
                  (unsigned long long)s.dispatches);
+        if (m_->jit->funit_ir)
+            n += snprintf(b + n, sizeof b - n, ", units %llu refused %llu", (unsigned long long)s.unit_ir, (unsigned long long)s.unit_refused);
         if (s.flushes) { char fb[48]; snprintf(fb, sizeof fb, "[jit] %llu code flushes", (unsigned long long)s.flushes); on_log(fb); }
         // the opcodes that most often ran through the interpreter
         std::string top = "[jit] top fallbacks:";
