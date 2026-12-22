@@ -37,6 +37,8 @@
 #include "hle/xmv_natives.h"
 #include "host/xmv/xmv_check.h"
 #include "host/bink/bink_native.h"
+#include "host/xmv/xmv_native.h"
+#include "cpu/x86_interp.h"
 #include "kernel/kernel.h"
 
 namespace {
@@ -119,6 +121,208 @@ struct TexStat {
     std::vector<uint8_t> img;
 };
 TexStat ts;
+
+// ---- X2b harness (OLIVE_XMVNATIVE, OLIVE_XMVSTATE; tests/xmv/x2b.sh)
+// OLIVE_XMVSTATE: at every return of the XMV frame decode, a digest of the whole guest state but the exempt parts
+// (src/hle/xmv_natives.h): RAM and the HLE region except the decode's dead stack (the 32 KB below the call's esp) and
+// the decoder contexts' private ranges (XMV_CTX_PRIVATE),
+// every thread's registers (the decoding thread's eax, ecx, edx and flags dead there; its xmm and x87 / MMX data
+// registers left out: the decode leaves MMX / SSE values there, volatile across a call, tags unchanged), FPU / SSE state, segment bases,
+// time (instructions, vblanks), audio and GPU counters, timers and pending reads. Two runs that should match print the
+// same XMVSTATE lines. With OLIVE_XMVSTATE=planes the context's six plane buffers are left out too.
+struct XmvState {
+    bool on = false, planes = false;
+    uint64_t frames = 0;
+    uint32_t dead_hi = 0;  // the decode's esp at its entry (dead stack: [dead_hi - 0x8000, dead_hi))
+    const olive::Thread *dec = nullptr;  // the decoding thread
+    std::vector<std::pair<uint32_t, uint32_t>> plane_ranges, private_ranges;
+} xs;
+uint32_t fnv_add(uint32_t h, const void *p, size_t n)
+{
+    const uint8_t *b = (const uint8_t *)p;
+    for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 16777619u;
+    return h;
+}
+uint32_t xmv_digest(olive::Machine &m, const olive::Thread *dec, uint32_t *ram_h)
+{
+    uint8_t *ram = m.ram_host();
+    std::vector<std::pair<uint32_t, uint32_t>> skip;  // physical [lo, hi)
+    if (xs.dead_hi) skip.push_back({(xs.dead_hi - 0x8000) & 0x0FFFFFFF, xs.dead_hi & 0x0FFFFFFF});
+    if (xs.planes) skip.insert(skip.end(), xs.plane_ranges.begin(), xs.plane_ranges.end());
+    skip.insert(skip.end(), xs.private_ranges.begin(), xs.private_ranges.end());
+    std::sort(skip.begin(), skip.end());
+    uint32_t h = 2166136261u, at = 0;
+    for (auto &r : skip) {
+        if (r.first > at) h = fnv_add(h, ram + at, r.first - at);
+        at = std::max(at, r.second);
+    }
+    if (at < olive::RAM_SIZE) h = fnv_add(h, ram + at, olive::RAM_SIZE - at);
+    if (ram_h) *ram_h = h;
+    h = fnv_add(h, m.hle_host(), olive::HLE_SIZE);
+    for (auto &tp : m.threads) {
+        x86::Cpu c = tp->cpu;
+        x86::jit::materialize(c);
+        uint32_t r[8];
+        memcpy(r, c.r, sizeof r);
+        uint32_t fl = c.eflags & ~c.undef_flags;
+        if (tp.get() == dec) r[x86::EAX] = r[x86::ECX] = r[x86::EDX] = 0, fl &= ~0x8D5u;  // dead at the return
+        const uint32_t w[5] = {c.eip, fl, c.mxcsr, (uint32_t)tp->terminated, (uint32_t)tp->wait};
+        h = fnv_add(h, r, sizeof r), h = fnv_add(h, w, sizeof w), h = fnv_add(h, c.segbase, sizeof c.segbase);
+        if (tp.get() != xs.dec) {
+            h = fnv_add(h, c.xmm, sizeof c.xmm);
+            for (int i = 0; i < 8; i++) h = fnv_add(h, &c.fpu.st[i].sig, 8), h = fnv_add(h, &c.fpu.st[i].se, 2);
+        }
+        const uint32_t fw[4] = {c.fpu.top, c.fpu.empty, c.fpu.cw, c.fpu.sw};
+        h = fnv_add(h, fw, sizeof fw);
+        h = fnv_add(h, &tp->executed, 8);
+    }
+    const uint64_t t[6] = {m.instructions, m.vblanks, m.ac97.words, m.ac97.hash, m.gpu.methods, (uint64_t)m.pending_reads.size()};
+    h = fnv_add(h, t, sizeof t);
+    for (auto &kv : m.timers) h = fnv_add(h, &kv.first, 4), h = fnv_add(h, &kv.second.due, 8);
+    for (auto &pr : m.pending_reads) h = fnv_add(h, &pr.due, 8), h = fnv_add(h, &pr.pos, 8);
+    return h;
+}
+void xmv_state_line(olive::Machine &m, uint32_t ctx, uint32_t data, uint32_t size)
+{
+    xs.frames++;
+    const uint8_t *c = m.ptr(ctx, 0x108);
+    if (c && std::none_of(xs.private_ranges.begin(), xs.private_ranges.end(), [&](auto &r) { return r.first == (ctx & 0x0FFFFFFF); }))
+    {
+        for (auto &r : x86::hle::XMV_CTX_PRIVATE) xs.private_ranges.push_back({(ctx & 0x0FFFFFFF) + r[0], (ctx & 0x0FFFFFFF) + r[1]});
+        xs.private_ranges.push_back({ctx & 0x0FFFFFFF, (ctx & 0x0FFFFFFF) + x86::hle::XMV_CTX_READER_DEAD});
+    }
+    if (c && xs.plane_ranges.empty()) {
+        const uint32_t mb = x86::ld32(c + x86::hle::XMV_CTX_MBW) * x86::ld32(c + x86::hle::XMV_CTX_MBH);
+        for (int s = 0; s < 2; s++)
+            for (int p = 0; p < 3; p++) {
+                const uint32_t a = x86::ld32(c + (s ? x86::hle::XMV_CTX_BACK : x86::hle::XMV_CTX_SHOWN) + 4 * p) & 0x0FFFFFFF;
+                xs.plane_ranges.push_back({a, a + (p ? 64 : 256) * mb});
+            }
+    }
+    // the return: esp = the call's esp + 8 (ret 4)
+    xs.dead_hi = m.cur ? m.cur->cpu.r[x86::ESP] - 8 : 0;
+    xs.dec = m.cur;
+    uint32_t rh = 0;
+    const uint32_t h = xmv_digest(m, m.cur, &rh);
+    printf("[host] XMVSTATE %llu instr %llu vbl %llu data %08x size %u | ram %08x all %08x\n", (unsigned long long)xs.frames,
+           (unsigned long long)m.instructions, (unsigned long long)m.vblanks, data, size, rh, h);
+    // OLIVE_XMVRAM=<frame>:<file>: RAM at that frame's return (a divergence's search)
+    if (const char *e = getenv("OLIVE_XMVRAM"))
+        if (strtoull(e, nullptr, 10) == xs.frames)
+            if (FILE *f = fopen(strchr(e, ':') ? strchr(e, ':') + 1 : "xmvram.bin", "wb")) fwrite(m.ram_host(), 1, olive::RAM_SIZE, f), fclose(f);
+    if (getenv("OLIVE_XMVRAM"))
+        for (auto &tp : m.threads) printf("[host] XMVSTATE   thread eip %08x executed %llu\n", tp->cpu.eip, (unsigned long long)tp->executed);
+}
+
+// OLIVE_XMVNATIVE=shadow: the harness's hook. The guest's own decode runs to its return on a private copy of RAM
+// (interpreter); its back planes are copied in and its instruction count is charged in slices (the native stays at
+// the entry, nothing changed, until the last slice), so the run's timing, thread switches and interrupts are the
+// guest's. With OLIVE_JIT_OVERRUN=0 in both runs, an off run and a shadow run must print the same XMVSTATE lines: the
+// native's own handling (arguments, return, registers, stack, the double buffer, the stream position) is then exact.
+// The copy's writes outside the back planes, the dead stack and the private ranges are reported (XMVSHADOW lines): they
+// would break the exempt-range definition. As with the native, guest RAM's private ranges stay as they are and the
+// thread's xmm / x87 data registers too: the decode's private state is kept on the side and put into the next
+// frame's copy, so a reader of the private ranges outside the decode would make the runs differ. A write to them from
+// outside the decode (between two frames) is reported and taken over.
+struct Shadow {
+    bool active = false;
+    uint32_t ctx = 0, data = 0;
+    uint64_t left = 0, frames = 0, outside = 0, regs_bad = 0, faults = 0, instr = 0, state_bad = 0;  // instr: the guest decodes' total count
+    std::vector<uint8_t> planes[3];
+    std::map<uint32_t, std::pair<std::vector<uint8_t>, std::vector<uint8_t>>> priv;  // ctx -> the decode's, guest RAM's
+    uint64_t priv_outside = 0;
+    std::vector<uint8_t> snap;
+} sh;
+int xmv_shadow(x86::Cpu &c, const x86::hle::XmvFrame &f, uint32_t budget, uint32_t &charge)
+{
+    olive::Machine &m = machine();
+    if (!sh.active || sh.ctx != f.ctx) {
+        x86::Memory &me = *c.mem;
+        uint8_t *ram = me.code_base;
+        sh.snap.assign(ram, ram + me.code_size);
+        x86::Memory::Region saved[8];
+        memcpy(saved, me.regions, sizeof saved);
+        for (int i = 0; i < me.nregions; i++)
+            if (me.regions[i].host >= ram && me.regions[i].host < ram + me.code_size) me.regions[i].host = sh.snap.data() + (me.regions[i].host - ram);
+        const uint32_t pc = f.ctx & 0x0FFFFFFF, plen = x86::hle::XMV_CTX_PRIVATE_END;
+        auto pv = sh.priv.find(f.ctx);
+        if (pv != sh.priv.end()) {
+            uint32_t d = 0;  // a byte written from outside the decode is taken over, the others are the decode's
+            for (auto &r : x86::hle::XMV_CTX_PRIVATE)
+                for (uint32_t o = r[0]; o < r[1]; o++)
+                    if (pv->second.second[o] != ram[pc + o]) d = d ? d : o;
+                    else sh.snap[pc + o] = pv->second.first[o];
+            if (d && sh.priv_outside++ < 5)
+                printf("[host] XMVSHADOW frame %llu: the private ranges written outside the decode (context +%x)\n", (unsigned long long)sh.frames + 1, d);
+        }
+        x86::Cpu k = c;
+        k.eip = x86::hle::xmv_site().entry;  // (generated code does not store eip before a native)
+        x86::jit::materialize(k);
+        const uint32_t esp0 = k.r[x86::ESP];
+        uint64_t n = 0;
+        while (k.fault == x86::Fault::None && !(k.eip == x86::hle::xmv_site().ret && k.r[x86::ESP] == esp0 + 8) && n < 400000000) x86::step(k), n++;
+        memcpy(me.regions, saved, sizeof saved);
+        if (k.fault != x86::Fault::None || n >= 400000000) {
+            if (sh.faults++ < 5) printf("[host] XMVSHADOW frame %llu: the guest decode did not return (fault %d at %08x)\n", (unsigned long long)sh.frames + 1, (int)k.fault, k.eip);
+            return 0;
+        }
+        const uint32_t back[3] = {x86::ld32(m.ptr(f.ctx + x86::hle::XMV_CTX_BACK, 4)), x86::ld32(m.ptr(f.ctx + x86::hle::XMV_CTX_BACK + 4, 4)),
+                                  x86::ld32(m.ptr(f.ctx + x86::hle::XMV_CTX_BACK + 8, 4))};
+        uint32_t out_n = 0, out_lo = 0, out_hi = 0;
+        for (uint32_t o = 0; o < me.code_size; o++) {
+            if (sh.snap[o] == ram[o]) continue;
+            bool ok = o < (esp0 & 0x0FFFFFFF) && o >= (esp0 & 0x0FFFFFFF) - 0x8000;
+            for (int p = 0; p < 3 && !ok; p++) ok = o >= (back[p] & 0x0FFFFFFF) && o < (back[p] & 0x0FFFFFFF) + f.plane_len[p];
+            for (auto &r : x86::hle::XMV_CTX_PRIVATE) ok |= o >= (f.ctx & 0x0FFFFFFF) + r[0] && o < (f.ctx & 0x0FFFFFFF) + r[1];
+            ok |= o >= (f.ctx & 0x0FFFFFFF) && o < (f.ctx & 0x0FFFFFFF) + x86::hle::XMV_CTX_READER_DEAD + 4;  // the reader (+8: the native's)
+            if (o >= (f.ctx & 0x0FFFFFFF) + 8 && o < (f.ctx & 0x0FFFFFFF) + 12 && x86::ld32(sh.snap.data() + (f.ctx & 0x0FFFFFFF) + 8) != x86::ld32(ram + pc + 8) + f.size)
+                ok = false;
+            if (!ok) {  // every such byte: the first and the last
+                out_lo = out_n++ ? out_lo : o, out_hi = o;
+            }
+        }
+        if (out_n && sh.outside++ < 5)
+            printf("[host] XMVSHADOW frame %llu: the guest decode wrote %u bytes in %08x..%08x (context %+d..%+d) outside the back planes, its stack and the private ranges\n",
+                   (unsigned long long)sh.frames + 1, out_n, out_lo, out_hi, (int)(out_lo - (f.ctx & 0x0FFFFFFF)), (int)(out_hi - (f.ctx & 0x0FFFFFFF)));
+        if (k.r[x86::EBX] != c.r[x86::EBX] || k.r[x86::ESI] != c.r[x86::ESI] || k.r[x86::EDI] != c.r[x86::EDI] || k.r[x86::EBP] != c.r[x86::EBP])
+            if (sh.regs_bad++ < 5) printf("[host] XMVSHADOW frame %llu: the guest decode changed ebx / esi / edi / ebp\n", (unsigned long long)sh.frames + 1);
+        {  // the rest of the thread's state the decode may leave changed (the native does not)
+            x86::Cpu c0 = c;
+            x86::jit::materialize(c0);
+            std::string d;
+            if (memcmp(k.xmm, c0.xmm, sizeof k.xmm)) d += " xmm";
+            if (k.mxcsr != c0.mxcsr) d += " mxcsr";
+            if (k.fpu.top != c0.fpu.top || k.fpu.empty != c0.fpu.empty) d += " fpu-tags(" + std::to_string(c0.fpu.top) + "/" + std::to_string(c0.fpu.empty) + ">" + std::to_string(k.fpu.top) + "/" + std::to_string(k.fpu.empty) + ")";
+            if (k.fpu.cw != c0.fpu.cw || k.fpu.sw != c0.fpu.sw) d += " fpu-cw-sw";
+            for (int i = 0; i < 8; i++)
+                if (k.fpu.st[i].sig != c0.fpu.st[i].sig || k.fpu.st[i].se != c0.fpu.st[i].se) { d += " st" + std::to_string(i); }
+            if (memcmp(k.segbase, c0.segbase, sizeof k.segbase)) d += " segbase";
+            if ((k.eflags ^ c0.eflags) & ~0x8D5u & ~c0.undef_flags) d += " eflags";
+            if (!d.empty() && sh.state_bad++ < 5) printf("[host] XMVSHADOW frame %llu: the guest decode also changed%s\n", (unsigned long long)sh.frames + 1, d.c_str());
+        }
+        for (int p = 0; p < 3; p++) {
+            const uint8_t *src = sh.snap.data() + (back[p] & 0x0FFFFFFF);
+            sh.planes[p].assign(src, src + f.plane_len[p]);
+        }
+        if (getenv("OLIVE_XMVSHADOW_CTX")) {  // the context's head (the bit reader) at the entry and as the decode leaves it
+            printf("[host] XMVSHADOW frame %llu ctx head in ", (unsigned long long)sh.frames + 1);
+            for (int i = 0; i < 0x10; i += 4) printf(" %08x", x86::ld32(ram + pc + i));
+            printf(" | out");
+            for (int i = 0; i < 0x10; i += 4) printf(" %08x", x86::ld32(sh.snap.data() + pc + i));
+            printf(" | data %08x size %u\n", f.data ? (uint32_t)x86::ld32(ram + pc + 8) : 0, f.size);
+        }
+        sh.priv[f.ctx] = {std::vector<uint8_t>(sh.snap.begin() + pc, sh.snap.begin() + pc + plen), std::vector<uint8_t>(ram + pc, ram + pc + plen)};
+        sh.active = true, sh.ctx = f.ctx, sh.left = n, sh.frames++, sh.instr += n;
+    }
+    if (sh.left > budget) {  // not yet: this slice's share of the guest's count
+        charge = budget, sh.left -= budget;
+        return 2;
+    }
+    charge = (uint32_t)sh.left;
+    sh.active = false;
+    for (int p = 0; p < 3; p++) memcpy(f.plane[p], sh.planes[p].data(), f.plane_len[p]);
+    return charge ? 1 : 0;
+}
 bool texstat = getenv("OLIVE_TEXSTAT") != nullptr, nullhw = getenv("OLIVE_NULLHW") != nullptr;
 // OLIVE_MODESTAT: draws counted by texture-stage modes, dot mappings, stage inputs and target format (the software
 // renderer still draws them), printed at the end
@@ -1203,10 +1407,33 @@ void env_switches(olive::Machine &m, const Options &o)
                 if (!n.empty()) m.jit->native_switch(n, false);
                 p = e ? e + 1 : p + n.size();
             }
-    // OLIVE_XMVCHECK: X2a, the guest's WMV2 frames decoded again by FFmpeg and compared (a build with FFmpeg)
-    if (getenv("OLIVE_XMVCHECK") && m.jit) {
+    // OLIVE_XMVCHECK: X2a, the guest's WMV2 frames decoded again by FFmpeg and compared (a build with FFmpeg);
+    // OLIVE_XMVSTATE: the X2b state digests (xmv_digest) at the same point, the frame decode's return
+    // OLIVE_XMVDUMP=<dir>: every frame's packet and geometry as <dir>/NNNNN.xpk (tests/xmv/x2b_host.cpp reads them)
+    static bool xmvcheck = getenv("OLIVE_XMVCHECK") != nullptr;
+    static const char *xmvdump = getenv("OLIVE_XMVDUMP");
+    if (const char *st = getenv("OLIVE_XMVSTATE")) xs.on = true, xs.planes = !strcmp(st, "planes");
+    if ((xmvcheck || xs.on || xmvdump) && m.jit) {
         x86::hle::xmv_set_decoded_hook([](uint32_t ctx, uint32_t data, uint32_t size) {
             olive::Machine &mm = machine();
+            if (xs.on) xmv_state_line(mm, ctx, data, size);
+            if (xmvdump) {
+                static unsigned n;
+                const uint8_t *c = mm.ptr(ctx, 0x110), *d = mm.ptr(data, size);
+                char path[512];
+                snprintf(path, sizeof path, "%s/%05u.xpk", xmvdump, n++);
+                if (FILE *f = c && d ? fopen(path, "wb") : nullptr) {
+                    uint32_t ext = 0;
+                    for (int b = 0; b < 6; b++) ext |= (uint32_t)(c[x86::hle::XMV_CTX_EXT + b] & 1) << b;
+                    ext |= (x86::ld32(c + x86::hle::XMV_CTX_SLICES) & 7) << 6;
+                    const uint32_t hd[8] = {0x4b505858u, ctx, x86::ld32(c + x86::hle::XMV_CTX_W), x86::ld32(c + x86::hle::XMV_CTX_H),
+                                            x86::ld32(c + x86::hle::XMV_CTX_MBW), x86::ld32(c + x86::hle::XMV_CTX_MBH), ext, size};
+                    uint8_t le[32];
+                    for (int i = 0; i < 8; i++) x86::st32(le + 4 * i, hd[i]);
+                    fwrite(le, 1, 32, f), fwrite(d, 1, size, f), fclose(f);
+                }
+            }
+            if (!xmvcheck) return;
             const uint8_t *c = mm.ptr(ctx, 0x110);
             if (!c) return;
             olive::xmvchk::Frame f;
@@ -1230,8 +1457,19 @@ void env_switches(olive::Machine &m, const Options &o)
             olive::xmvchk::frame(f);
         });
         m.jit->native_switch("xmvchk", true);
-        printf("[host] xmv check: %s\n", olive::xmvchk::available() ? "on" : "a build without FFmpeg (nothing compared)");
+        if (xmvcheck) printf("[host] xmv check: %s\n", olive::xmvchk::available() ? "on" : "a build without FFmpeg (nothing compared)");
     }
+    // OLIVE_XMVNATIVE=1: X2b as the marker xmvnative (FFmpeg's wmv2; a build with FFmpeg: tests/xmv/qemu.sh);
+    // =shadow: the harness hook (xmv_shadow); OLIVE_JIT_OVERRUN=0: slices end exactly at their budget (as the tests)
+    if (const char *xn = getenv("OLIVE_XMVNATIVE"))
+        if (m.jit) {
+            const bool shadow = !strcmp(xn, "shadow");
+            x86::hle::xmv_set_decode_hook(shadow ? xmv_shadow : olive::xmvnat::decode);
+            m.jit->native_switch("xmvnative", true);
+            printf("[host] xmvnative: %s\n", shadow ? "shadow (the guest's planes and count)" : olive::xmvnat::available() ? "FFmpeg wmv2" : "a build without FFmpeg (the guest decodes)");
+        }
+    if (const char *ov = getenv("OLIVE_JIT_OVERRUN"))
+        if (m.jit) m.jit->overrun = atoi(ov) != 0;
     // OLIVE_BINK=native | check: as the markers binknative / binkcheck (the Bink 1 build the XBE links, found at load;
     // the decoder needs bink_native.cpp built with FFmpeg: tests/bink/qemu.sh)
     if (const char *bk = getenv("OLIVE_BINK"))
@@ -1386,6 +1624,21 @@ void end_report(olive::Machine &m)
                    (unsigned long long)p[5], (unsigned long long)p[6], (unsigned long long)p[7], (unsigned long long)p[8], (unsigned long long)q[0],
                    (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
         }
+    }
+    if (xs.on) {  // X2b: the end state (the same exempt parts)
+        uint32_t rh = 0;
+        const uint32_t h = xmv_digest(m, nullptr, &rh);
+        printf("[host] XMVSTATE end frames %llu instr %llu vbl %llu | ram %08x all %08x\n", (unsigned long long)xs.frames, (unsigned long long)m.instructions,
+               (unsigned long long)m.vblanks, rh, h);
+    }
+    if (getenv("OLIVE_XMVNATIVE")) {
+        for (std::string l; olive::xmvnat::next_line(l);) printf("[host] %s\n", l.c_str());
+        olive::xmvnat::Stats x;
+        olive::xmvnat::stats(x);
+        printf("[host] XMVNATIVE frames %llu skips %llu held %llu refused %llu breaks %llu errors %llu opens %llu | shadow frames %llu (guest decode %llu instructions) outside %llu regs %llu faults %llu private-written %llu\n",
+               (unsigned long long)x.frames, (unsigned long long)x.skips, (unsigned long long)x.held, (unsigned long long)x.refused, (unsigned long long)x.breaks,
+               (unsigned long long)x.errors, (unsigned long long)x.opens, (unsigned long long)sh.frames, (unsigned long long)sh.instr, (unsigned long long)sh.outside,
+               (unsigned long long)sh.regs_bad, (unsigned long long)sh.faults, (unsigned long long)sh.priv_outside);
     }
     if (getenv("OLIVE_XMVCHECK")) {  // X2a: XMVCHECK lines and the totals
         for (std::string l; olive::xmvchk::next_line(l);) printf("[host] %s\n", l.c_str());
