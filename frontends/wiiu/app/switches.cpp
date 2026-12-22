@@ -7,6 +7,8 @@
 #include "hle/bink_natives.h"
 #include "kernel/kernel.h"
 #include "host/bink/bink_native.h"
+#include "host/xmv/xmv_native.h"
+#include "hle/xmv_natives.h"
 #include "wiiu_common/audio_ax.h"
 
 #include <ctype.h>
@@ -155,6 +157,16 @@ void apply_bink_switches(olive::Machine &m)
         if (bb.found()) WHBLogPrintf("[olive] binknative: Bink 1 in this XBE (ExpandBink %08x, BINK32 copy %08x)", bb.expand, bb.copy32);
         else if (bb.why) WHBLogPrintf("[olive] binknative: Bink in this XBE is another build (%s): the guest decodes", bb.why);
         else WHBLogPrint("[olive] binknative: no Bink 1 in this XBE");
+    }
+    // native XMV video (marker xmvnative, off by default: the decoded pixels differ from the guest's decode; the rest
+    // stays as the guest's decode leaves it): FFmpeg's wmv2 on the emulator thread, per frame (src/host/xmv)
+    if (g_jit && marker("xmvnative")) {
+        olive::xmvnat::set_clock([] { return (uint64_t)OSTicksToMicroseconds(OSGetSystemTime()); });
+        x86::hle::xmv_set_decode_hook(olive::xmvnat::decode);
+        m.jit->native_switch("xmvnative", true);
+        const x86::hle::XmvSite &xs = x86::hle::xmv_site();
+        WHBLogPrintf("[olive] xmvnative: %s; frame decode %s", olive::xmvnat::available() ? "FFmpeg wmv2" : "this build has no FFmpeg wmv2, the guest decodes",
+                     xs.entry ? "found" : "not in this XBE");
     }
 }
 

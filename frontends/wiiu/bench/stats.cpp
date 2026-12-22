@@ -53,6 +53,7 @@ void frames_report()
 }
 #include "hle/bink_natives.h"
 #include "host/bink/bink_native.h"
+#include "host/xmv/xmv_native.h"
 
 // the game's own frame rate: finished frames (flips, else scanout changes) over this window
 static void stats_game_fps(olive::Machine &m, uint64_t perf_at)
@@ -88,6 +89,18 @@ static void stats_bink(olive::Machine &m)
         pb = b;
     }
     for (std::string l; olive::bink::next_line(l);) WHBLogPrintf("[olive] %s", l.c_str());
+    // native XMV (marker xmvnative): frames per window
+    static olive::xmvnat::Stats px;
+    olive::xmvnat::Stats x;
+    olive::xmvnat::stats(x);
+    if (x.frames != px.frames || x.refused != px.refused || x.skips != px.skips || x.held != px.held)
+        WHBLogPrintf("[olive] XMVNATIVE frames %llu skips %llu held %llu refused %llu breaks %llu errors %llu | decode %llu ms (%llu us/frame)",
+                     (unsigned long long)(x.frames - px.frames), (unsigned long long)(x.skips - px.skips), (unsigned long long)(x.held - px.held),
+                     (unsigned long long)(x.refused - px.refused),
+                     (unsigned long long)(x.breaks - px.breaks), (unsigned long long)(x.errors - px.errors), (unsigned long long)((x.us - px.us) / 1000),
+                     (unsigned long long)(x.frames > px.frames ? (x.us - px.us) / (x.frames - px.frames) : 0));
+    px = x;
+    for (std::string l; olive::xmvnat::next_line(l);) WHBLogPrintf("[olive] %s", l.c_str());
 }
 
 // GPU register traffic: the most read offsets
