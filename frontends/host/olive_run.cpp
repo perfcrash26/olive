@@ -33,6 +33,7 @@
 #include "cpu/x86_lazyflags.h"
 #include "hw/nv2a/stream_hash.h"
 #include "hle/bink_natives.h"
+#include "hle/jcalg_natives.h"
 #include "host/bink/bink_native.h"
 #include "kernel/kernel.h"
 
@@ -1182,6 +1183,7 @@ void env_switches(olive::Machine &m, const Options &o)
             if (g_markers.find(",binkrows,") != std::string::npos) m.jit->native_switch("binkrow", true);
             if (g_markers.find(",binkidct,") != std::string::npos) m.jit->native_switch("binkidct", true);
             if (g_markers.find(",binkwait,") != std::string::npos) m.jit->native_switch("binkwait", true);
+            if (g_markers.find(",jcalg,") != std::string::npos) m.jit->native_switch("jcalg", true);
             printf("[host] markers: %s\n", mk);
         }
     olive::g_index_ring = &m.gpu.idx_ring;  // D2: the draw-call natives' index ring (they run only when switched on)
@@ -1339,6 +1341,21 @@ void end_report(olive::Machine &m)
     if (gpustream) gpustream_report();
     flipshot_report(m);
     if (texstat) texstat_report();
+    if (m.jit) {  // natives taken / refused, the nativecheck lines, the JCALG1 native's tokens by path and its stops
+        for (uint32_t i = 0; i < x86::jit::g_natcheck_n && i < 64; i++) printf("[host] %s\n", x86::jit::g_natcheck_msg[i]);
+        for (size_t i = 0; i < x86::jit::MAX_NATIVES; i++)
+            if (m.jit->stats.native_by[i])
+                printf("[host] native %s: %llu calls, %llu refused\n", m.jit->native_desc((int)i).name,
+                       (unsigned long long)m.jit->stats.native_by[i], (unsigned long long)m.jit->stats.native_ref_by[i]);
+        if (x86::hle::jcalg_build().found()) {
+            const uint64_t *p = x86::hle::jcalg_paths(), *q = x86::hle::jcalg_stops();
+            printf("[host] jcalg tokens: lit %llu zero %llu short %llu w8 %llu w7 %llu near %llu farbits %llu rep %llu far %llu | stops: budget %llu "
+                   "end %llu block %llu count %llu mem %llu\n",
+                   (unsigned long long)p[0], (unsigned long long)p[1], (unsigned long long)p[2], (unsigned long long)p[3], (unsigned long long)p[4],
+                   (unsigned long long)p[5], (unsigned long long)p[6], (unsigned long long)p[7], (unsigned long long)p[8], (unsigned long long)q[0],
+                   (unsigned long long)q[1], (unsigned long long)q[2], (unsigned long long)q[3], (unsigned long long)q[4]);
+        }
+    }
     if (getenv("OLIVE_BINK")) {  // the native Bink path's lines and counters
         for (std::string l; olive::bink::next_line(l);) printf("[host] %s\n", l.c_str());
         olive::bink::Stats b;

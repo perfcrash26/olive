@@ -12,6 +12,7 @@
 #include "hle/bink_idct.h"
 #include "hle/bink_wait.h"
 #include "hle/xmv_natives.h"
+#include "hle/jcalg_natives.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -107,7 +108,7 @@ void Machine::install_title()
     if (title) jit->install_api_skips(title->api_skips, title->api_skips_n, title->api_skip_default);
 }
 
-// libraries the natives know, found by their code in the loaded image (not by title id): Bink 1
+// libraries the natives know, found by their code in the loaded image (not by title id): Bink 1, XMV, JCALG1
 void Machine::detect_libraries()
 {
     lib_natives.clear();
@@ -145,6 +146,13 @@ void Machine::detect_libraries()
         logf("[xbe] XMV colour converters at %08x / %08x: exact natives possible (marker xmvconv)", xb.conv[0], xb.conv[1]);
     }
     x86::hle::xmv_set_build(xb);
+    x86::hle::JcalgBuild jb;
+    if (x86::hle::jcalg_detect(rd, this, exec.data(), exec.size(), jb)) {
+        x86::jit::NativeDesc d[1];
+        lib_natives.insert(lib_natives.end(), d, d + x86::hle::jcalg_native_descs(jb, rd, this, d));
+        logf("[xbe] JCALG1 depacker at %08x: exact native possible (marker jcalg)", jb.fn);
+    }
+    x86::hle::jcalg_set_build(jb);
 }
 
 #if !OLIVE_RELEASE

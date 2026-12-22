@@ -111,6 +111,7 @@ void apply_jit_switches(olive::Machine &m)
         if (marker("binkrows")) m.jit->native_switch("binkrow", true);  // the Bink 1 row loops (library natives, exact)
         if (marker("binkidct")) m.jit->native_switch("binkidct", true);  // the Bink 1 IDCT (library native, exact)
         if (marker("binkwait")) m.jit->native_switch("binkwait", true);  // BinkWait's wait: the rest of the slice (library native)
+        if (marker("jcalg")) m.jit->native_switch("jcalg", true);  // the JCALG1 depacker's token loop (library native, exact)
         if (g_run_keys.count("nativeoff")) {  // natives off by name (comma list)
             const std::string &s = g_run_keys["nativeoff"];
             for (size_t i = 0; i < s.size();) {
