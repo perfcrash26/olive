@@ -25,6 +25,8 @@ RUN curl -fsSL -o /tmp/cafeglsl.tar.xz \
  && test -f /opt/cafeglsl/lib/libcafeglsl.a
 
 COPY build-ffmpeg-bink.sh /tmp/ffmpeg/
-RUN bash /tmp/ffmpeg/build-ffmpeg-bink.sh "$DEVKITPRO/portlibs/wiiu" && rm -rf /tmp/ffmpeg /tmp/ffmpeg-build
+# docker build --build-arg OLIVE_FFMPEG_DECODERS=bink,wmv2: also the XMV decoder (marker xmvnative), +0.67 MB code
+ARG OLIVE_FFMPEG_DECODERS=bink
+RUN OLIVE_FFMPEG_DECODERS="$OLIVE_FFMPEG_DECODERS" bash /tmp/ffmpeg/build-ffmpeg-bink.sh "$DEVKITPRO/portlibs/wiiu" && rm -rf /tmp/ffmpeg /tmp/ffmpeg-build
 
 WORKDIR /src
