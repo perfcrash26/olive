@@ -1214,8 +1214,14 @@ void env_switches(olive::Machine &m, const Options &o)
             f.w = (int)x86::ld32(c + x86::hle::XMV_CTX_W), f.h = (int)x86::ld32(c + x86::hle::XMV_CTX_H);
             for (int b = 0; b < 6; b++) f.ext |= (uint32_t)(c[x86::hle::XMV_CTX_EXT + b] & 1) << b;
             f.ext |= (x86::ld32(c + x86::hle::XMV_CTX_SLICES) & 7) << 6;
-            f.ypitch = (int)x86::ld32(c + x86::hle::XMV_CTX_YPITCH), f.uvpitch = (int)x86::ld32(c + x86::hle::XMV_CTX_UVPITCH);
-            if (f.w <= 0 || f.h <= 0 || f.ypitch < f.w || f.uvpitch < f.w / 2) return;
+            f.ypitch = 16 * (int)x86::ld32(c + x86::hle::XMV_CTX_MBW), f.uvpitch = 8 * (int)x86::ld32(c + x86::hle::XMV_CTX_MBW);
+            if (f.w <= 0 || f.h <= 0 || f.ypitch < f.w || f.uvpitch < f.w / 2 || !f.data) {
+                static int said;
+                if (said++ < 3)
+                    printf("[host] XMVCHECK skipped: context %08x size %u (data %s) w %d h %d pitches %d / %d\n", ctx, size, f.data ? "ok" : "not in RAM", f.w, f.h,
+                           f.ypitch, f.uvpitch);
+                return;
+            }
             for (int s = 0; s < 2; s++)
                 for (int p = 0; p < 3; p++) {
                     const uint32_t a = x86::ld32(c + (s ? x86::hle::XMV_CTX_BACK : x86::hle::XMV_CTX_SHOWN) + 4 * p);

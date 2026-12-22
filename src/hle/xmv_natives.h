@@ -36,8 +36,9 @@ using XmvDecodedHook = void (*)(uint32_t ctx, uint32_t data, uint32_t size);
 void xmv_set_decoded_hook(XmvDecodedHook h);
 uint32_t native_xmv_decoded(Cpu &c, uint32_t budget);
 size_t xmv_check_desc(uint32_t ret, BinkRead rd, void *ctx, jit::NativeDesc out[1]);
-// decoder context fields (byte-identical player code in every build seen)
-constexpr uint32_t XMV_CTX_W = 0x40, XMV_CTX_H = 0x44, XMV_CTX_EXT = 0xa0, XMV_CTX_SLICES = 0xa8, XMV_CTX_YPITCH = 0xdc,
-                   XMV_CTX_UVPITCH = 0xe0, XMV_CTX_SHOWN = 0xec, XMV_CTX_BACK = 0xfc;  // planes: Y, U, V pointers
+// decoder context fields (byte-identical player code in every build seen); the planes are rasters, pitch 16 x the
+// macroblock width (Y) and 8 x (U, V), as the RGB32 frame driver reads them
+constexpr uint32_t XMV_CTX_W = 0x40, XMV_CTX_H = 0x44, XMV_CTX_EXT = 0xa0, XMV_CTX_SLICES = 0xa8, XMV_CTX_MBW = 0xdc,
+                   XMV_CTX_MBH = 0xe0, XMV_CTX_SHOWN = 0xec, XMV_CTX_BACK = 0xfc;  // planes: Y, U, V pointers
 }  // namespace hle
 }  // namespace x86
