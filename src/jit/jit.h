@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdlib.h>
 
+#include <deque>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -38,10 +39,18 @@ struct CodeArea {
 extern uint32_t g_slow_rd[65536], g_slow_wr[65536];
 extern char g_natcheck_msg[64][160];  // natives.cpp: queued NATCHECK lines (marker nativecheck)
 extern volatile uint32_t g_natcheck_n;  // jit.cpp: slow-path loads / stores by 64 KB region
+extern uint64_t natcheck_pages;      // natives.cpp: RAM pages the native checks have filled and compared (tests)
+extern bool natcheck_plant_full;     // natives.cpp, tests only: every check fills all RAM (the pre-12-21 cost)
 constexpr size_t MAX_NATIVES = 32;  // natives installed at most (stats slots)
+enum : unsigned { LK_SLICE, LK_STATIC, LK_DYNAMIC, LK_HOT, LK_KCALL, LK_INTERP };  // Stats::lk_why rows (item 7)
 struct Stats {
     uint64_t kcalls_fast = 0;  // kernel calls handled in the dispatcher (set_kcall)
     uint64_t lk_fast = 0, lk_map = 0, lk_none = 0;  // E1: lookup() by the direct table, by the hash map, not compiled
+    // item 7: the dispatcher's lookups by why it ran (Jit::LK_*: a slice's start, a static exit not linked yet, a dynamic
+    // exit (the inline probe missed, or a helper / interpreter exit), a hot entry, a kernel call, an interpreter step)
+    // x (direct table, hash map, none); map hits whose direct slot held another eip (a collision) / nothing or a dropped block
+    uint64_t lk_why[6][3] = {};
+    uint64_t lk_coll = 0, lk_stale = 0;
     // string-op histogram (profile mode, fast_string): [movs, stos][size bucket] calls and bytes; bucket 0: 0 bytes,
     // then < 16, < 64, < 256, < 1 K, < 4 K, < 16 K, larger. aligned32: destination (and source) 32-byte aligned
     uint64_t str_calls[2][8] = {}, str_bytes[2][8] = {}, str_aligned32[2] = {}, str_elem[2][3] = {};
@@ -57,6 +66,18 @@ struct Stats {
     // recompiles: compiles of a guest address compiled before (after a flush, or a dropped block); at the last
     // flush: the bytes in use and the blocks dropped
     uint64_t recompiles = 0, flush_used = 0, flush_blocks = 0;
+    uint64_t units = 0, unit_blocks = 0, unit_insns = 0, unit_refused = 0, unit_aliases = 0, unit_skipped_bbs = 0, unit_rebuilds = 0;
+    // drops (invalidations) by cause: a guest write to the code (units of them: the IR's or 2b's), a unit's alias
+    // replacing the block at a return site, a unit's aliases going with it
+    uint64_t drop_write = 0, drop_write_units = 0, drop_replaced = 0, drop_alias = 0;
+    uint64_t unit_ir = 0, unit_ir_insns = 0;  // OLIVE_FUNIT=2: units the IR backend compiled
+    uint64_t unit_stale = 0, unit_async = 0, unit_async_lat = 0;
+    uint64_t unit_ir_wticks[6] = {}, unit_ir_wbticks[6] = {};  // step 5b: the worker's share (stages and backend phases), off core 1  // step 5b: built units dropped (guest bytes changed), installed, hot-to-install timebase ticks
+    uint32_t unit_ir_why[8] = {};             // and its refusals: entry hook, lift, promote, lower, backend (types / ops), alloc, emit, decode
+    uint64_t unit_ir_bticks[6] = {};          // the backend's part by phase: check + layout, liveness, fuse, allocate, emit, the rest
+    uint64_t unit_ir_words = 0, unit_ir_stubw[6] = {};  // the IR's code words; of them out of line by kind (backend stubs())
+    uint64_t unit_ir_ticks[6] = {};           // time base ticks (PowerPC hosts) by stage: scan, lift, verify, promote, lower, backend
+    uint32_t unit_why[6] = {};  // funit refusals: truncated, one basic block, too long, no room, one block ran, compile failed  // funit: units compiled (basic blocks, instructions), refused
     // compiled block sizes: < 256 B, < 1 KB, < 4 KB, < 16 KB, larger: blocks and bytes
     uint64_t size_n[5] = {}, size_bytes[5] = {};
     uint64_t op_words[0x200] = {}, op_n[0x200] = {};  // block body words emitted per x86 opcode (decoder op), count
@@ -65,10 +86,12 @@ struct Stats {
     uint64_t fallback_ops[0x200] = {};  // executed interpreter fallbacks per opcode (profiling)
     uint64_t native_calls = 0, native_refused = 0;  // native routines run / refused by their guards
     uint64_t protect_changes = 0, store_patches = 0;  // W5: granule permission changes, bare store sites patched
+    uint64_t string_calls = 0;  // rep movs / stos through C (h_string)
     uint64_t mmio_patches = 0;  // fastmem sites that kept faulting (MMIO), patched into a branch to their slow stub
     uint64_t native_by[MAX_NATIVES] = {}, native_ref_by[MAX_NATIVES] = {};  // per installed routine (Jit::native_desc order)
     uint32_t api_skips[API_SKIP_SLOTS] = {}, api_calls[API_SKIP_SLOTS] = {};  // T3a: skipped / all calls per apiskip bit position (Jit::api_skip)
     uint32_t fallback_forms[0x200 * 16] = {};  // the same by form: op * 16 + reg * 2 + (memory operand)
+    uint32_t fallback_x87r[8 * 64] = {};  // x87 register forms (D8-DF, mod 3) by (op - D8) * 64 + reg * 8 + rm (count_forms; item 5)
 };
 
 class Jit {
@@ -114,6 +137,7 @@ public:
     bool store_patched(uint32_t eip) const { return patched_eips_.count(eip) != 0; }
     void patch_store_site(uint32_t *site, const uint32_t *checked, uint32_t eip);
     void flush_all();
+    template <class F> void for_each_block(F fn) const { for (const auto &kv : blocks_) fn(*kv.second); }  // tests, reports
     // rep movs / stos straight on host memory when source and destination are plain RAM (h_string)
     bool fast_string(Cpu &c, bool movs, unsigned size, uint32_t n, bool down = false);  // down: EDI / ESI at the low end
     bool block_info(uint32_t eip, uint32_t &ninsn, uint32_t &end);  // tests / tools: a compiled block's x86 size
@@ -132,8 +156,51 @@ public:
     bool follow_all = false;       // tests (env OLIVE_JIT_FOLLOWALL=1): every jcc, not only the idiom's
     unsigned cmp_probe_n = 32;     // probed executions before the direction is decided (env OLIVE_JIT_CMPPROBE)
     uint32_t repredict_ = 0;       // written by generated code: the probing block whose count is complete
+    bool funit_ir = false;         // OLIVE_FUNIT=2: units through the IR (lift, promote, lower, funit/backend.cpp), else as before
+    bool funit = false;            // function units (funit/unit.cpp; env OLIVE_FUNIT=1): a call target compiles as its whole function
+    std::unordered_set<uint32_t> fu_seeds_;    // funit: call targets tier 1 compiled (function entries)
+    std::unordered_set<uint32_t> fu_refused_;  // funit: entries that stay tier-1 blocks
+    std::unordered_set<uint32_t> fu_hot_;      // funit: entries whose tier-1 block reached funit_hot entries (compile as units)
+    std::unordered_set<uint32_t> fu_ran_;      // funit: code segment starts tier 1 compiled (a unit takes only code that ran)
+    long fu_ir_max = -1;    // debugging: IR units compiled at most (bisecting; env OLIVE_FUNIT_IR_MAX, run key funitirmax)
+    uint32_t fu_lo = 0, fu_hi = 0xFFFFFFFFu;  // debugging: only entries in [fu_lo, fu_hi) through the IR (run key funitrange)
+    std::vector<uint32_t> fu_only;  // debugging: only these entries through the IR (run key funitonly)
+    // measurement (run marker funitcount): guest instructions run in IR units (block charges), and per out-of-line
+    // site how often generated code took it (kind 0 / 1 slow memory, 2 a failed guard, 5 a budget exit)
+    bool fu_noguard = false;  // measurement only: IR units without guards (run marker funitnoguard; exact only where none fires)
+    std::vector<uint32_t> fu_guard_keep;  // with fu_noguard: guards at these eips stay (run key funitguardkeep)
+    bool fu_opt = true;  // step 6a: funit::optimize on IR units (OLIVE_FUNIT_NOOPT=1, run marker funitnoopt: off)
+    int fu_async = 0;  // step 5b: 0 units built in compile (core 1); 1 by the worker thread (OLIVE_FUNIT_ASYNC=1, run marker
+                       // funitasync); 2 queued, built on core 1 at the safe point (deterministic A/B; OLIVE_FUNIT_ASYNC=2)
+    unsigned fu_worker_core = 2;   // the worker thread's core (the frontend sets it)
+    class UnitWorker *fu_worker_ = nullptr;
+    void fu_poll();                // the dispatcher's safe point: finished units become hot entries
+    void fu_request_wait(Cpu &c, uint32_t eip);  // tests: request the unit at eip, wait for it, then as fu_poll
+    bool fu_inline = false;  // A/B: IR stubs write state back inline (before step 5a): run marker funitinline, OLIVE_FUNIT_INLINE
+    const uint32_t *deopt_ = nullptr;  // funit step 5a: the shared deopt routine (r12 = Block::DeoptSite *)
+    bool fu_count = false;
+    uint32_t fu_ir_insns = 0;  // wraps; readers take differences
+    uint32_t fu_ir_reported = 0;  // fu_ir_insns at the last report_unit_counts
+    // fu_count: lines JITIRC (IR instructions, out-of-line sites taken) and JITGUARD (guard executions / fires by
+    // GuardKind << 8 | condition op) since the last call; the counters restart (jit_report.cpp)
+    void report_unit_counts(void (*log)(const char *));
+    struct FuSite { uint32_t eip; uint8_t kind; uint32_t n; uint16_t op; };  // op: a guard's IR op (kinds 2 / 6)
+    std::deque<FuSite> fu_sites;  // stable addresses: generated code increments n
+    bool fu_log = false;    // debugging: log every IR unit compiled (run marker funitlog)
+    std::vector<std::pair<uint32_t, uint32_t>> t1dump;  // debugging: tier-1 blocks compiled at eips in these [lo, hi) logged ([t1blk] / [t1map] / [t1hex]; run key t1dump=lo-hi,...)
+    std::vector<uint32_t> fu_dump;  // debugging: the IR units at these entries logged (IR + code; env OLIVE_FUNIT_DUMP, run key funitdump; comma lists)
+    // debugging: record each block's word purposes (ppc_asm.h Purp, Block::purp) with the code dumps, or always
+    // (purp_rec: tests); off in release builds
+    bool purp_rec = false;
+#if defined(OLIVE_RELEASE) && OLIVE_RELEASE
+    bool purp_on() const { return false; }
+#else
+    bool purp_on() const { return purp_rec || !t1dump.empty() || !fu_dump.empty(); }
+#endif
+    unsigned funit_hot = 64;                   // funit: entries of a function's tier-1 block before it becomes a unit (env OLIVE_FUNIT_HOT)
     bool native_on = true;         // native routines (recognized guest routines run as host code; marker nonative)
     bool native_check = false;     // diagnostics (marker nativecheck): each native's first calls compared with the interpreter
+    uint32_t native_check_calls = 0;  // with native_check: how many first calls (0: each native's own check_calls)
     static constexpr uint32_t fast_mask = 16383;  // E1: the direct lookup table's index mask
     // I5 isolation harness (frontend marker blockbench): blocks at these entries are compiled with a call at their
     // entry that hands the guest state to bench_cap (registers synced, x87 current); empty = no hooks
@@ -149,6 +216,18 @@ public:
     const NativeDesc &native_desc(int idx) const;
     const std::vector<ApiSkipDesc> &api_skip_table() const { return api_skips_; }
     uint32_t *api_shadow(size_t i) { return api_shadow_[i].data(); }
+    // an enabled INPUTS_SAME skip's clear site or memo return site is at eip: tier 1 compiles its check there, so tier 2
+    // leaves that address to tier 1 (no IR unit entry, no block inside a unit, no return-site alias)
+    bool api_site_at(uint32_t eip) const
+    {
+        for (const ApiSkipDesc &x : api_skips_) {
+            if (!(api_skip & x.bit) || !x.extra) continue;
+            if (x.extra->ret_site == eip) return true;
+            for (uint32_t k = 0; k < x.extra->clear_n; k++)
+                if (x.extra->clear_at[k] == eip) return true;
+        }
+        return false;
+    }
     bool native_all = false;  // isolation harness (bench_blocks): every installed native regardless of the switches
     int native_exclude = -1;  // isolation harness: this installed native off
     int native_index(uint32_t eip) const;  // the installed routine for a block at eip (address + bytes), or -1
@@ -176,6 +255,8 @@ public:
     bool allow_outside_ram = false;  // compile code outside the RAM window too (oracle tests)
     // a second inline window for segment-override (FS/GS) accesses, e.g. the KPCR / TLS in the kernel area. It must
     // never hold JIT-compiled code (stores skip the code-page check). size: a power of two, base aligned to it.
+    struct SegWindow { uint8_t *host; uint32_t guest, size; };  // host null: none
+    SegWindow seg_window() const { return {seg_host_, seg_guest_, seg_size_}; }
     void set_seg_window(uint8_t *host, uint32_t guest, uint32_t size) { seg_host_ = host; seg_guest_ = guest; seg_size_ = size; }
     // fastmem (olive A): generated code reaches guest RAM through `window` (the same bytes: guest RAM at +0, the HLE
     // pool at +0x0F000000, the rest unmapped). Set before the first run; C helpers keep the heap pointer
@@ -205,14 +286,45 @@ public:
     // APU methods: ~600 k DSI faults a 5 s in a Bink intro, ~1.2 us each) becomes a plain branch to its slow stub
     // (the same code the fault resumes in). note_fault: from the DSI handler (exception context: counters and a queue
     // only); the dispatcher patches the queued sites (patch_hot_sites)
-    void note_fault(uint32_t pc)
+    // mirror: the address was in the 0x80000000 RAM mirror, which only a direct site (fm_direct) does not reach
+    void note_fault(uint32_t pc, bool mirror = false)
     {
+        // >= and back to 0 once queued: a count left by dropped code on the same host address (or a hash neighbour)
+        // is then never past the trigger for good (kit hp1, a window-views title unmasked: 777 k faults a 30 s)
         uint16_t &n = fault_count_[(pc >> 2) & (FCOUNT - 1)];
-        if (++n != MMIO_HOT) return;
+        if (++n < (mirror ? mirror_hot : MMIO_HOT)) return;
+        n = 0;
         const uint32_t h = fq_head_;
-        if (h - fq_tail_ < FQ) fault_q_[h % FQ] = pc, __atomic_store_n(&fq_head_, h + 1, __ATOMIC_RELEASE);
+        if (h - fq_tail_ < FQ) fault_q_[h % FQ] = pc | (mirror ? 1u : 0u), __atomic_store_n(&fq_head_, h + 1, __ATOMIC_RELEASE);
     }
     void patch_hot_sites();
+    // marker nomask: fastmem loads and bare stores use the guest address as the window index, unmasked. Exact only where
+    // window + 0x80000000 .. 0x8FFFFFFF is unmapped (the app checks it): a mirror or HLE address then faults into the
+    // access's slow path, and a load that keeps doing so is compiled masked again (its eip in fm_masked_)
+    bool fm_direct = false;
+    bool mirror_inline = true;  // marker slowmirror clears it: views' mirror and tier 2's kernel window stores through C
+    uint16_t mirror_hot = 4;  // faults of a direct site on mirror addresses before that
+    // a direct load that keeps meeting the mirror: its site is patched to its slow path (mirror RAM inline there) and,
+    // when mirror_drop, its block / unit is dropped to compile masked. false (marker mirrorkeep, A/B): patched only,
+    // masked when it compiles again for another reason (kit d3d1: the drops refilled the code area with window views)
+    bool mirror_drop = true;
+    // tier 2's slow routine may load RAM through the mirror / any view inline (tier 1's cold_fast conditions)
+    bool mirror_ram_inline() const { return mirror_inline && ram_guest_ == 0 && !excl_pages_; }
+    bool direct(uint32_t eip) const { return fm_direct && !fm_masked_.count(eip); }
+    // tier 2's loads follow fm_direct only while this is set (tier 2's own default: direct_default_t2)
+    bool fm_direct_t2 = true;
+    bool direct_t2(uint32_t eip) const { return fm_direct_t2 && direct(eip); }
+    // the console defaults: unmasked with the mirror's place unmapped. Tier 1 with window
+    // views too (kits d3d1 / mk1: t1 +1.8-2.2 % on the windowed title); tier 2 not with views: its early mirror drops refill the code
+    // area (mk1 whole run 19.6 vs 21.0, though +24 % after it; a tier-2 audit item). Kit hp1 predates the fixes.
+    static bool direct_default(bool mirror_hole, bool views) { (void)views; return mirror_hole; }
+    static bool direct_default_t2(bool views) { return !views; }
+    size_t masked_again() const { return fm_masked_.size(); }
+    // a unit dropped twice for mirror loads is compiled with every load masked: a big unit's paths each meet the mirror
+    // on their first run, and one drop and recompile a path filled the code area (kit hp1: 6836 recompiles, a flush)
+    bool unit_masked(uint32_t entry) const { auto it = fm_unit_drops_.find(entry); return it != fm_unit_drops_.end() && it->second >= 2; }
+    void forget_masked() { fm_masked_.clear(), fm_unit_drops_.clear(); }  // tests: other guest code on the same host addresses (fault counts kept)
+    void forget_faults() { fm_unit_drops_.clear(), fm_masked_.clear(), patched_eips_.clear(), memset(fault_count_, 0, sizeof fault_count_); }  // tests: every access starts bare again
     bool profile = false;            // count block executions (report_hot)
     uint32_t dump_eip = 0;           // write the code of the block at this eip to /tmp/jitdump.bin
     // the most executed blocks: "eip count ninsn ops..." lines
@@ -230,6 +342,11 @@ public:
     // 4 none of these (0: not in the code area)
     int code_kind(uintptr_t a, uint32_t &eip) const;
     int code_op(uintptr_t a, uint32_t &eip, uint16_t &op) const;  // sampler: which guest opcode (pc_map)
+    int code_part(uintptr_t a, uint32_t &eip) const;  // sampler: 0 not a live block, 1 tier 1, 2 an IR unit's body, 3 its stubs
+    // sampler (3.1 per-word split): the live block at `a` as its dump names it (an alias's code counts in its unit) and the
+    // word offset from that block's code; selected: the block is in the t1dump ranges / the funitdump list
+    bool code_word(uintptr_t a, uint32_t &eip, uint32_t &w, bool &ir, bool &selected) const;
+    uint32_t unit_end(uint32_t entry) const;          // sampler: a live IR unit's guest end (0: none)
     bool code_poll(uintptr_t a) const;    // I10: the address is in a live busy-wait (poll) block
     // I3: a live block's executions (profile mode), guest instructions and code words, by its entry address
     bool block_info(uint32_t eip, uint32_t &execs, uint32_t &ninsn, uint32_t &words) const;
@@ -242,6 +359,7 @@ public:
     bool pc_map = false;  // record each block's per-instruction code offsets (sampler cycle breakdown)
 
     struct Block;
+    void dump_block(const char *tag, const Block *b);  // debugging: a block's code words and word -> guest map as log lines
     void report_x87(const std::vector<Block *> &v, void (*log)(const char *));  // X87RUNS / X87END / X87OUT (report_hot)
 
     // shared with generated code (offsets are baked into it)
@@ -257,6 +375,14 @@ public:
         alignas(8) double x87[13];  // x87 runs: [0] inexact sum, [1] [2] last rounded value and error, [3 + r] slot r, [11] temp,
                                     // [12] the last memory operand's address (fdp; T4 belongs to integer code in a run),
                                     // and at +100 the condition bits of the run's last compare (C3 C2 C0)
+        uint32_t hot;           // funit: a tier-1 block at a function entry that reached its entry count (Block *), 0 if none
+        uint32_t spill[512];    // funit IR units (funit/backend.cpp): spilled values
+        uint32_t save[32];      // and volatile registers around calls ([0]: cr, [31]: the x87 slots' base T0)
+        alignas(8) double fspill[128];  // F64 values: spilled
+        double fsave[14];              // volatile FPRs around calls
+        double ftmp;                   // conversions
+        uint32_t dsave[32];            // the deopt routine: GPRs by number
+        alignas(8) double dfsave[32];  // and FPRs by number
     };
 
 private:
@@ -277,6 +403,11 @@ private:
     uint32_t kcall_base_ = 0, kcall_n_ = 0;
     uint8_t *rram_ = nullptr;  // what RRAM holds in generated code: ram_, or the fastmem window (set_rram)
     std::unordered_map<uint32_t, uint32_t> fault_sites_;  // fastmem: fast access -> its slow path
+    // b: the tier-1 block to compile again; unit: else the IR unit's entry (dropped, built again masked: as tier 1)
+    struct DirectSite { uint32_t eip; Block *b; uint32_t unit; };
+    std::unordered_map<uint32_t, DirectSite> direct_sites_;  // unmasked loads (fm_direct), by the access's address
+    std::unordered_map<uint32_t, uint8_t> fm_unit_drops_;  // unit entries: drops for mirror loads (unit_masked)
+    std::unordered_set<uint32_t> fm_masked_;  // guest eips whose loads met the mirror: masked from then on
     uint32_t ram_guest_ = 0, ram_size_ = 0;
     uint8_t *seg_host_ = nullptr;
     uint32_t seg_guest_ = 0, seg_size_ = 0;
@@ -289,11 +420,15 @@ private:
     uint32_t tramp_end_ = 0;                        // its end (code area offset)
     std::unordered_map<uint32_t, Block *> blocks_;
     std::unordered_map<uint32_t, uint8_t> jcc_pred_;  // H1: a probed jcc's direction: 1 follow taken, 2 the fall-through, 3 neither
+    uint64_t fu_tot_[6] = {};  // funit 3a (jitprof): counts of blocks a flush deleted: unit bb execs, insns, words, flag words; tier-1 insns, at entries
+    void fu_account(const Block *b, uint64_t *t) const;
+    std::unordered_map<uint32_t, Block *> fu_excluded_;  // funit: a unit's basic block that had not run -> the unit
     std::unordered_set<uint32_t> compiled_once_;  // every eip ever compiled (stats.recompiles)
     // the direct lookup table (dispatcher and inline indirect exits): index (eip ^ eip >> 12) & fast_mask (E1: 16384
-    // entries; the old 4096 missed 45 % of a game's dispatcher lookups on collisions)
+    // entries; the old 4096 missed 45 % of a game's dispatcher lookups on collisions); item 7: 2-way, slots ix and ix ^ 1
     Block *fast_[16384] = {};
     uint32_t fast_ix(uint32_t eip) const { return (eip ^ (eip >> 12)) & fast_mask; }
+    void fast_put(Block *b);  // item 7: insert into the 2-way pair (jit.cpp)
     std::vector<uint8_t> page_count_;            // blocks per RAM page
     std::vector<uint8_t> watch_;                 // armed write watches per page
     std::vector<uint32_t> gen_;                  // write generations per page (watched writes, bumps)
@@ -336,6 +471,7 @@ private:
     std::vector<std::pair<Block *, uint32_t>> foot_;  // footprint_mark: (block, executions)
 
     // the tier seam (tier.h): run looks blocks up; compile has a tier build one, then tracks and maps it
+    uint8_t lk_kind_ = 0;  // the last lookup(): 0 direct table, 1 hash map, 2 none
     Block *lookup(uint32_t eip);
     Block *compile(Cpu &c, uint32_t eip);
     void link(uint32_t *slot, Block *to);
@@ -344,6 +480,10 @@ private:
     static void on_code_write(void *ctx, uint32_t off, uint32_t len);
     friend struct Compiler;
     friend struct Tier1;
+    friend struct Tier2;
+
+public:
+    void funit_report(void (*log)(const char *)) const;  // funit 3a (jitprof): boundary costs inside units (jit_report.cpp)
 };
 
 }  // namespace jit

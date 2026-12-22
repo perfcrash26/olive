@@ -27,6 +27,12 @@ uint32_t h_store64(Cpu *c, uint32_t a, uint32_t hi, uint32_t lo, Jit::Block *run
 uint32_t h_write_patch(Cpu *c, uint32_t a, uint32_t v, uint32_t n, Jit::Block *running, uint32_t site, uint32_t checked, uint32_t eip);
 uint32_t h_div64(Cpu *c, uint32_t v, uint32_t sign);  // EDX:EAX / v without the interpreter; 0: #DE (the interpreter's path)
 uint32_t h_interp(Cpu *c, uint32_t exact_budget, Jit::Block *running, const Insn *in);
+// funit step 5a (funit/backend.cpp): the deopt routine's C part. site: a Jit::Block::DeoptSite; writes the site's
+// state map into Cpu from the saved registers (Ctx::dsave / dfsave / spill / fspill), runs its instruction if it
+// has one, sets Cpu::eip and the budget; returns the exit code
+uint32_t h_deopt(Cpu *c, Jit::Ctx *x, const void *site);
+// emits the slow-memory routine of IR units at g_emit (jit.cpp)
+void emit_slow_routine(bool wr, const Jit::SegWindow &seg, uint32_t ram_size = 0, bool views = false);
 uint32_t h_string(Cpu *c, uint32_t exact_budget, Jit::Block *running, const Insn *in, uint32_t len_rep);
 uint32_t h_cond(Cpu *c, uint32_t cc);
 void h_materialize(Cpu *c);
@@ -35,6 +41,7 @@ uint32_t h_bench_cap(Cpu *c, uint32_t eip);  // I5 harness capture (Jit::bench_t
 uint32_t h_x87(Cpu *c, const Insn *in, uint32_t addr, uint32_t eip);
 uint64_t h_cvt_f2i(Cpu *c, uint32_t bits, uint32_t trunc);
 uint32_t h_cvtsi2ss(Cpu *c, uint32_t iv, uint32_t xreg);
+uint32_t h_sse_un(Cpu *c, const uint32_t *src, uint32_t desc);
 uint32_t h_fnstsw(Cpu *c);
 uint32_t h_native(Cpu *c, uint32_t idx, uint32_t budget);  // 0: refused; ~0: done (entry block charged); else instructions
 

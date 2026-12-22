@@ -30,6 +30,7 @@ namespace jit {
 
 int native_page_kind(uint32_t ram_off) { return g_h.jit->page_kind(ram_off); }
 void native_invalidate(uint32_t ram_off, uint32_t len) { g_h.jit->invalidate(ram_off, len); }
+void native_spin_hint() { if (g_h.jit) g_h.jit->spin_hint = true; }
 
 void Jit::install_natives(const NativeDesc *d, size_t n)
 {
@@ -43,6 +44,7 @@ void Jit::install_api_skips(const ApiSkipDesc *d, size_t n, unsigned default_bit
     for (size_t i = 0; i < n; i++) {
         uint32_t words = 0;
         for (uint32_t k = 0; k < d[i].ranges_n; k++) words += d[i].ranges[k][1] / 4;
+        if (d[i].extra) words += d[i].extra->terms_n + 1;  // the derived inputs, the saved argument (memo)
         api_shadow_[i].assign(1 + words, 0);
     }
     api_skip = default_bits;
@@ -76,14 +78,53 @@ const NativeDesc &Jit::native_desc(int idx) const { return natives_[(size_t)idx]
 
 // native self-check (marker nativecheck; Cemu, diagnostics): the first calls of each routine run twice from the same
 // state, the native and then the interpreter over the same instructions (the oracle), and every difference in the
-// registers, flags, x87 / MMX, XMM, MXCSR and guest RAM is logged; the interpreter's state is kept. Slow (two RAM
-// copies a call) and racy with the GPU thread reading RAM: never for speed or hash runs
+// registers, flags, x87 / MMX, XMM, MXCSR and guest RAM is logged; the interpreter's state is kept. Never for speed
+// or hash runs. The native runs on a private view of guest RAM (a Memory copy whose RAM regions point into g_snap),
+// filled a 4 KB page at a time when translate first hands the page out; the interpreter then runs on the real RAM
+// through a second Memory copy whose write log (note_write, before each store) fills the pages it writes that the
+// native left alone, with their bytes before the store. RAM can differ only on those pages, so only they are compared:
+// a check costs the pages the call touches, not two copies of all RAM (12-21: 64 MB copied and compared a call
+// stalled the console for minutes at a state load), and the machine's own Memory, which the GPU and APU threads
+// read, is never repointed
 namespace {
 uint32_t g_checks[32], g_check_bad[32];
 inline const NativeDesc &nd(uint32_t idx) { return g_h.jit->native_desc((int)idx); }
-std::vector<uint8_t> g_snap;
+std::vector<uint8_t> g_snap, g_all_pages;  // the private view (RAM-sized), a page map of all ones (the write log)
+std::vector<uint32_t> g_mark, g_touched;   // per page: the check that filled it; the pages filled in this check
+uint32_t g_gen;
+const uint8_t *g_ram;  // the real RAM (Memory::code_base) during a check
+Memory *g_real;        // the machine's Memory during a check (its write hook, for JIT invalidation)
 const std::vector<uint32_t> *g_trail;
+void fill(uint32_t pg)
+{
+    if (g_mark[pg] == g_gen) return;
+    g_mark[pg] = g_gen;
+    g_touched.push_back(pg);
+    natcheck_pages++;
+    memcpy(g_snap.data() + ((size_t)pg << 12), g_ram + ((size_t)pg << 12), 4096);
+}
+void fill_range(uint32_t off, uint32_t len)
+{
+    const uint32_t size = (uint32_t)g_snap.size();
+    if (off >= size) return;
+    const uint32_t last = (len ? (off + len - 1 < size ? off + len - 1 : size - 1) : off) >> 12;
+    for (uint32_t pg = off >> 12; pg <= last; pg++) fill(pg);
+}
+uint8_t *touch_view(void *, uint8_t *h, uint32_t len)  // the native's view: a pointer into g_snap fills its pages
+{
+    if (h >= g_snap.data() && h < g_snap.data() + g_snap.size()) fill_range((uint32_t)(h - g_snap.data()), len);
+    return h;
+}
+void log_write(void *, uint32_t off, uint32_t len)  // the interpreter's stores, before each: the old bytes first
+{
+    fill_range(off, len);
+    const Memory &r = *g_real;
+    if (r.code_pages && r.code_write && (r.code_pages[off >> 12] || r.code_pages[(off + (len ? len : 1) - 1) >> 12]))
+        r.code_write(r.code_ctx, off, len);  // the JIT's own write hook: stale blocks dropped as without the check
+}
 }  // namespace
+uint64_t natcheck_pages;
+bool natcheck_plant_full;
 char g_natcheck_msg[64][160];  // queued NATCHECK lines: the frontend prints and clears them (bench/stats.cpp)
 volatile uint32_t g_natcheck_n;
 namespace {
@@ -104,23 +145,32 @@ void check_log(uint32_t idx, uint32_t call, const char *what, uint64_t nat, uint
 }
 uint32_t native_checked(Cpu *c, uint32_t idx, uint32_t budget)
 {
-    // the native runs on a private copy of guest RAM (every RAM-backed region repointed for the call), the
-    // interpreter then on the real RAM: real RAM is never rolled back under the GPU thread
     Memory &m = *c->mem;
-    uint8_t *const ram = m.code_base;
-    g_snap.assign(ram, ram + m.code_size);
-    Memory::Region saved[8];
-    memcpy(saved, m.regions, sizeof saved);
-    for (int i = 0; i < m.nregions; i++)
-        if (m.regions[i].host >= ram && m.regions[i].host < ram + m.code_size) m.regions[i].host = g_snap.data() + (m.regions[i].host - ram);
+    if (g_snap.size() != m.code_size) {
+        g_snap.assign(m.code_size, 0), g_all_pages.assign((m.code_size + 4095) >> 12, 1), g_mark.assign(g_all_pages.size(), 0);
+        g_gen = 0;
+    }
+    if (++g_gen == 0) std::fill(g_mark.begin(), g_mark.end(), 0), g_gen = 1;
+    g_touched.clear();
+    g_ram = m.code_base, g_real = &m;
+    Memory view = m;  // the native's: RAM regions repointed into g_snap, filled on touch
+    for (int i = 0; i < view.nregions; i++)
+        if (view.regions[i].host >= m.code_base && view.regions[i].host < m.code_base + m.code_size)
+            view.regions[i].host = g_snap.data() + (view.regions[i].host - m.code_base);
+    view.touch = touch_view, view.touch_ctx = nullptr;
+    if (natcheck_plant_full) fill_range(0, m.code_size);  // tests: the old way, all RAM a call
     const Cpu c0 = *c;
+    c->mem = &view;
     const uint32_t n = nd(idx).fn(*c, budget);
-    memcpy(m.regions, saved, sizeof saved);
+    c->mem = &m;
     if (!n) return 0;  // refused: nothing changed
     Cpu cn = *c;
     *c = c0;
     c->eip = nd(idx).eip;  // (generated code does not store eip on block entry; natives set it, never read it)
     materialize(*c);
+    Memory logged = m;  // the interpreter's: real RAM, every store logged before it lands
+    logged.code_pages = g_all_pages.data(), logged.code_write = log_write, logged.code_ctx = nullptr;
+    c->mem = &logged;
     uint32_t steps = 0;
     if (n == N_AS_BLOCK) {  // charged as the entry block: run to the native's exit
         do step(*c), steps++;
@@ -136,6 +186,7 @@ uint32_t native_checked(Cpu *c, uint32_t idx, uint32_t budget)
         }
         g_trail = &trail;
     }
+    c->mem = &m;
     const uint32_t call = ++g_checks[idx];
     uint32_t bad = 0;
     auto diff = [&](const char *what, uint64_t a, uint64_t b) { if (a != b) { if (bad++ < 12) check_log(idx, call, what, a, b); } };
@@ -164,8 +215,15 @@ uint32_t native_checked(Cpu *c, uint32_t idx, uint32_t budget)
             diff(w, cn.xmm[r][l], c->xmm[r][l]);
         }
     diff("mxcsr", cn.mxcsr, c->mxcsr);
-    for (uint32_t o = 0; o < m.code_size; o += 4)
-        if (memcmp(g_snap.data() + o, m.code_base + o, 4)) { diff("ram word at", o, ld32(m.code_base + o)); break; }
+    std::sort(g_touched.begin(), g_touched.end());  // RAM: only the pages either side touched can differ
+    for (uint32_t pg : g_touched) {
+        const size_t o0 = (size_t)pg << 12, len = m.code_size - o0 < 4096 ? m.code_size - o0 : 4096;
+        if (!memcmp(g_snap.data() + o0, m.code_base + o0, len)) continue;
+        uint32_t o = (uint32_t)o0;
+        while (!memcmp(g_snap.data() + o, m.code_base + o, 4)) o += 4;
+        diff("ram word at", o, ld32(m.code_base + o));
+        break;
+    }
     if (n != N_AS_BLOCK) diff("instructions", n, steps);
     static int paths_logged;
     if (cn.eip != c->eip && nd(idx).tree && g_trail && paths_logged++ < 3) {  // the guest path where the exits differ
@@ -178,7 +236,7 @@ uint32_t native_checked(Cpu *c, uint32_t idx, uint32_t budget)
         natcheck_line("NATCHECK %s native n %u", nd(idx).name, n);
     }
     if (bad) g_check_bad[idx]++;
-    if (call == nd(idx).check_calls || bad)
+    if (call == (g_h.jit->native_check_calls ? g_h.jit->native_check_calls : nd(idx).check_calls) || bad)
         natcheck_line("NATCHECK %s: %u calls checked, %u differ", nd(idx).name, call,
                       g_check_bad[idx]);
     return n;  // the interpreter's state stays (charged as the native's count)
@@ -190,7 +248,7 @@ uint32_t h_native(Cpu *c, uint32_t idx, uint32_t budget)
     Jit &j = *g_h.jit;
     j.stats.native_calls++;
     const NativeDesc &d = j.native_desc((int)idx);
-    const uint32_t n = j.native_check && idx < MAX_NATIVES && g_checks[idx] < d.check_calls && !(d.flags & NATIVE_NOT_EXACT) ? native_checked(c, idx, budget)
+    const uint32_t n = j.native_check && idx < MAX_NATIVES && g_checks[idx] < (j.native_check_calls ? j.native_check_calls : d.check_calls) && !(d.flags & NATIVE_NOT_EXACT) ? native_checked(c, idx, budget)
                                                                                                                        : d.fn(*c, budget);
     if (!n) j.stats.native_refused++;
     if (idx < MAX_NATIVES) j.stats.native_by[idx]++, j.stats.native_ref_by[idx] += !n;
@@ -200,6 +258,8 @@ void Jit::native_deps(int idx, std::vector<std::pair<uint32_t, uint32_t>> &deps)
 {
     if (idx < 0) return;
     const NativeDesc &d = natives_[(size_t)idx];
+    // the signature too: native_index compared all 16 bytes, the block's own range only covers the bytes it decoded
+    if (const uint8_t *p = mem_->translate(d.eip, 16)) deps.push_back({(uint32_t)(p - ram_), (uint32_t)(p - ram_) + 16});
     for (uint32_t k = 0; k < d.tree_n; k++)
         if (const uint8_t *p = mem_->translate(d.tree[k][0], d.tree[k][1] - d.tree[k][0]))
             deps.push_back({(uint32_t)(p - ram_), (uint32_t)(p - ram_) + (d.tree[k][1] - d.tree[k][0])});
@@ -214,7 +274,8 @@ int Jit::native_index(uint32_t eip) const
     for (size_t i = 0; i < natives_.size(); i++) {
         const NativeDesc &d = natives_[i];
         if (d.eip != eip) continue;
-        if (!(native_all || native_ok_[i]) || (int)i == native_exclude) return -1;
+        // switched off: another entry at the same address may be on (a title's variants of one routine: D2 ibr / ibrceil)
+        if (!(native_all || native_ok_[i]) || (int)i == native_exclude) continue;
         for (uint32_t k = 0; k < d.tree_n; k++) {  // a call-tree native: the whole tree's bytes (the block depends on them: native_deps)
             const uint32_t lo = d.tree[k][0], hi = d.tree[k][1];
             const uint8_t *p = mem_->translate(lo, hi - lo);

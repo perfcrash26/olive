@@ -36,6 +36,7 @@ static int x87_div_kind(const Insn &in, unsigned &k, bool &pop)
     if (in.mod != 3) {
         if (in.seg != SEG_NONE) return XR_NONE;
         if ((op == 0 || op == 4) && (reg == 6 || reg == 7)) { k = reg; return op == 0 ? XR_DIV32 : XR_DIV64; }
+        if ((op == 2 || op == 6) && (reg == 6 || reg == 7)) { k = reg; return op == 2 ? XR_IDIV32 : XR_IDIV16; }
         return XR_NONE;
     }
     if ((op == 0 || op == 4 || op == 6) && (reg == 6 || reg == 7)) { k = op == 0 ? reg : swap_k[reg]; pop = op == 6; return XR_DIVREG; }
@@ -53,6 +54,7 @@ static int x87_cover_kind(const Insn &in, unsigned &k, bool &pop)
     if (in.mod != 3) {
         if (in.seg != SEG_NONE) return XR_NONE;
         if ((op == 0 || op == 4) && (reg == 2 || reg == 3)) { k = reg - 2; return op == 0 ? XR_COMM32 : XR_COMM64; }
+        if ((op == 2 || op == 6) && (reg == 2 || reg == 3)) { k = reg - 2; return op == 2 ? XR_ICOM32 : XR_ICOM16; }
         if (op == 7 && reg == 0) return XR_FILD16;
         if (op == 3 && reg == 0) return XR_FILD32;
         if (op == 7 && reg == 5) return XR_FILD64;
@@ -66,6 +68,7 @@ static int x87_cover_kind(const Insn &in, unsigned &k, bool &pop)
     if (op == 5 && (reg == 4 || reg == 5)) { k = reg - 4; return XR_COMREG; }
     if (op == 2 && reg == 5 && in.rm == 1) { k = 2; return XR_COMREG; }  // fucompp
     if (op == 7 && reg == 4 && in.rm == 0) return XR_FNSTSW;
+    if (op == 1 && reg == 7 && in.rm == 4) return XR_RNDINT;
     return XR_NONE;
 }
 static int x87_run_kind(const Insn &in, unsigned &k, bool &pop)
@@ -83,6 +86,7 @@ static int x87_run_kind(const Insn &in, unsigned &k, bool &pop)
         if (op == 5 && reg == 0) return XR_LD64;
         if (op == 5 && (reg == 2 || reg == 3)) { pop = reg == 3; return XR_ST64; }
         if ((op == 0 || op == 4) && arith) { k = reg; return op == 0 ? XR_AR32 : XR_AR64; }
+        if ((op == 2 || op == 6) && arith) { k = reg; return op == 2 ? XR_IAR32 : XR_IAR16; }
         return XR_NONE;
     }
     if ((op == 0 || op == 4 || op == 6) && arith) { k = op == 0 ? reg : swap_k[reg]; pop = op == 6; return XR_ARREG; }
@@ -172,9 +176,10 @@ void Compiler::x87_lean_plan(size_t k0, size_t n)
             const int kind = x87_form(in, k, pop);
             if (kind == XR_FNSTSW) { wcount[0]++; continue; }
             unsigned len = 0;
-            if (kind == XR_LD32 || kind == XR_AR32 || kind == XR_COMM32 || kind == XR_FILD32 || kind == XR_DIV32) len = 4;
+            if (kind == XR_LD32 || kind == XR_AR32 || kind == XR_COMM32 || kind == XR_FILD32 || kind == XR_DIV32 ||
+                kind == XR_IAR32 || kind == XR_IDIV32 || kind == XR_ICOM32) len = 4;
             else if (kind == XR_LD64 || kind == XR_AR64 || kind == XR_COMM64 || kind == XR_FILD64 || kind == XR_DIV64) len = 8;
-            else if (kind == XR_FILD16) len = 2;
+            else if (kind == XR_FILD16 || kind == XR_IAR16 || kind == XR_IDIV16 || kind == XR_ICOM16) len = 2;
             if (!len || in.mod == 3 || in.base < 0 || in.index >= 0 || in.seg != SEG_NONE) continue;
             const unsigned key = (unsigned)in.base * 4096 + wcount[in.base];
             Grp *g = nullptr;

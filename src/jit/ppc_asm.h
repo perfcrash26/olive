@@ -10,6 +10,40 @@ namespace x86 {
 namespace jit {
 extern uint32_t *g_emit;  // next instruction slot of the code being emitted
 extern bool g_range_error; // a branch did not reach its target (the block is discarded)
+// debugging (code dumps, Jit::purp_on): what emitted words are for, both tiers (the sampler books time by it)
+enum Purp : uint8_t {
+    P_BODY = 0,       // the guest instruction's own work
+    P_BUDGET,         // the slice budget check at a block start and its stub
+    P_REENTRY,        // tier 2: a fresh entry (entry block, return site): its extra budget check, cr7, the x87 base
+    P_COMMIT_GPR,     // guest state into its canonical place before an exit / helper: GPRs (r14-r21)
+    P_COMMIT_FLAGS,   //   the flags record / EFLAGS
+    P_COMMIT_FPU,     //   x87 (F80 slots, TOP, tags, sw, last-instruction fields) and MMX
+    P_RELOAD_GPR,     // guest state from its canonical place after an entry / helper: GPRs
+    P_RELOAD_FLAGS,   //   flags
+    P_RELOAD_FPU,     //   x87 (F80 -> double, TOP, tags, cw) and MMX; tier 1: x87 run enter
+    P_EXIT,           // a static exit (linked branch) and its stub, leave()
+    P_RET_LOOKUP,     // a dynamic exit: the fast[] lookup (ret, indirect jumps / calls)
+    P_HELPER,         // a host helper call (arguments, call, saves around it)
+    P_INTERP,         // an interpreter fallback (h_interp / h_string) and its leave
+    P_GUARD,          // a guard's check (value / range tests that send the instruction to the interpreter)
+    P_X87_STATUS,     // x87 status bookkeeping: rounding errors (PE / C1), cw checks
+    P_N
+};
+// recorded as (word offset from the block's code, purpose) at each change while g_purp is set (core 1 only, as g_emit)
+struct PurpRec {
+    uint32_t w;
+    uint8_t p;
+};
+struct PurpLog;
+extern PurpLog *g_purp;
+void purp_set(uint8_t p);  // jit.cpp; no-op while g_purp is null
+uint8_t purp_cur();
+// the words emitted in this scope have purpose p (nested scopes restore the outer purpose)
+struct PurpScope {
+    uint8_t old;
+    explicit PurpScope(uint8_t p) : old(purp_cur()) { purp_set(p); }
+    ~PurpScope() { purp_set(old); }
+};
 }  // namespace jit
 }  // namespace x86
 
@@ -55,6 +89,7 @@ inline void mtlr(u32 s) { ppc_mtspr(SPR_LR, s); }
 // call a host function by absolute address (code areas are far from the executable: no bl)
 inline void call(const void *fn)
 {
+    PurpScope ps(P_HELPER);
     li32(R12, (uint32_t)(uintptr_t)fn);
     mtctr(R12);
     bctrl();

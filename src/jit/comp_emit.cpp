@@ -93,7 +93,7 @@ bool Compiler::emit(const Item &it)
     case 0xB0: case 0xB1: case 0xB2: case 0xB3: case 0xB4: case 0xB5: case 0xB6: case 0xB7:
     case 0xB8: case 0xB9: case 0xBA: case 0xBB: case 0xBC: case 0xBD: case 0xBE: case 0xBF:
     case 0x8D: case 0x1B6: case 0x1B7: case 0x1BE: case 0x1BF: case 0x98: case 0x99:
-    case 0x87: case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:  // mov, lea, movzx / sx, cbw, cdq, xchg
+    case 0x86: case 0x87: case 0x91: case 0x92: case 0x93: case 0x94: case 0x95: case 0x96: case 0x97:  // mov, lea, movzx / sx, cbw, cdq, xchg
         return emit_mov(it);
     case 0x50: case 0x51: case 0x52: case 0x53: case 0x54: case 0x55: case 0x56: case 0x57: case 0x68: case 0x6A:
     case 0x58: case 0x59: case 0x5A: case 0x5B: case 0x5C: case 0x5D: case 0x5E: case 0x5F: case 0xC9:  // push, pop, leave
@@ -121,18 +121,39 @@ bool Compiler::emit(const Item &it)
         return true;
     case 0x90: return true;  // nop (xchg eax, eax)
     case 0x9B: return true;  // fwait: a no-op here as in the interpreter (no unmasked x87 exceptions are raised)
+    case 0xD7:  // xlat: al = [ebx + al] (item 5: ~14-16 k fallbacks per 5 s in the windowed ship run)
+        if (in.adsize != 4) return false;
+        rlwinm(T1, HR(0), 0, 24, 31);
+        ppc_addx(T0, HR(3), T1, 0, 0);
+        ea_hoist = false;
+        if (in.seg != SEG_NONE) { ppc_lwz(R0, RCPU, OFF_SEGBASE + 4 * in.seg); ppc_addx(T0, T0, R0, 0, 0); }
+        load(1, T0, T1);
+        set8(0, T1);
+        return true;
+    case 0x9E:  // sahf: SF ZF AF PF CF from AH (item 5: ~7 k fallbacks per 5 s in the windowed ship run)
+        if (fstate != F_EFLAGS) call_materialize();
+        get8(4, T1);
+        li(T2, 0xD5);
+        ppc_andx(T1, T1, T2, 0);
+        ppc_lwz(R5, RCPU, OFF_EFLAGS);
+        ppc_andcx(R5, R5, T2, 0);
+        ppc_orx(R5, R5, T1, 0);
+        ppc_stw(R5, RCPU, OFF_EFLAGS);
+        return true;
     case 0xD8: case 0xD9: case 0xDA: case 0xDB: case 0xDC: case 0xDD: case 0xDE: case 0xDF:
         if (x87_control(it)) return true;  // fnstcw / fldcw
         return x87(it);
     case 0x110: case 0x111: case 0x128: case 0x129: case 0x12B: case 0x158: case 0x159: case 0x15C: case 0x15E:
     case 0x112: case 0x113: case 0x114: case 0x115: case 0x116: case 0x117: case 0x1C6: case 0x15D: case 0x15F:
     case 0x1C2: case 0x12A: case 0x12C: case 0x12D: case 0x12E: case 0x12F: case 0x154: case 0x155: case 0x156:
-    case 0x157:
+    case 0x157: case 0x150: case 0x151: case 0x152: case 0x153:
         return sse(it);
     case 0x16F: case 0x17F: case 0x170: case 0x161: case 0x162: case 0x169: case 0x16A: case 0x1E7: case 0x177:
         return mmx(it);
     case 0x118:  // prefetchnta / t0 / t1 / t2: a hint, never faults
         return in.mod != 3 && in.reg < 4;
+    case 0x1AE:  // sfence: nothing (the rest of the group: the interpreter)
+        return in.mod == 3 && in.reg == 7 && !in.rep && !in.opsize_prefix && !in.lock;
     default:
         if (mmx_ext_op(o)) return mmx(it);  // the MMX integer forms
         break;
@@ -355,13 +376,14 @@ bool Compiler::emit_mov(const Item &it)
         return true;
 
     case 0x1B6: case 0x1B7: case 0x1BE: case 0x1BF: {
-        if (!o4) return false;
+        if (!o4 && sz != 2) return false;
         const unsigned n = (o & 1) ? 2 : 1;
         const bool sx = o >= 0x1BE;
-        if (in.mod != 3) { ea(in); load(n, T0, T1, sx); mr(def(in.reg), T1); return true; }
-        if (n == 1) { get8(in.rm, T1); if (sx) ppc_extsbx(T1, T1, 0); }
+        if (in.mod != 3) { ea(in); load(n, T0, T1, sx); }
+        else if (n == 1) { get8(in.rm, T1); if (sx) ppc_extsbx(T1, T1, 0); }
         else { rlwinm(T1, HR(in.rm), 0, 16, 31); if (sx) ppc_extshx(T1, T1, 0); }
-        mr(def(in.reg), T1);
+        if (o4) mr(def(in.reg), T1);
+        else set16(in.reg, T1);  // a 16-bit destination (item 5: the fighting title's movzx r16): the upper half kept
         return true;
     }
 
@@ -375,10 +397,31 @@ bool Compiler::emit_mov(const Item &it)
     }
 
     case 0x87:
-        if (!o4 || in.mod != 3) return false;
+        if (!o4) return false;
+        if (in.mod != 3) {  // xchg [m], r32 (item 5; one thread: the bus lock changes nothing here)
+            ea(in);
+            load(4, T0, T1);
+            store(4, T0, HR(in.reg));
+            mr(def(in.reg), T1);
+            return true;
+        }
         mr(T1, HR(in.rm));
         mov_reg(in.rm, in.reg);
         mr(def(in.reg), T1);
+        return true;
+    case 0x86:  // xchg r/m8, r8 (item 5: ~3-5 k fallbacks per 5 s in the windowed ship run)
+        if (in.mod != 3) {
+            ea(in);
+            load(1, T0, T1);
+            get8(in.reg, T2);
+            store(1, T0, T2);
+            set8(in.reg, T1);
+            return true;
+        }
+        get8(in.rm, T1);
+        get8(in.reg, T2);
+        set8(in.rm, T2);
+        set8(in.reg, T1);
         return true;
 
     case 0x99:  // cdq / cwd
@@ -446,8 +489,10 @@ bool emit_branch(Compiler &cp, const Compiler::Item &it)
     if ((o >= 0x70 && o <= 0x7F) || (o >= 0x180 && o <= 0x18F)) {
         uint32_t target = rel();
         Compiler::Cond cd = cp.cond(o & 15);
+        uint32_t *const w0 = g_emit;
         if (cp.live_out) cp.flush_rec();
         else cp.drop_rec();
+        if (cp.unit) cp.unit_flush_words += (uint32_t)(g_emit - w0);
         cp.flush();
         if (cd.constant) { cp.static_exit(cd.value ? target : it.next); return true; }
         const bool probe = cp.b->probe_eip == it.eip;
@@ -466,6 +511,7 @@ bool emit_branch(Compiler &cp, const Compiler::Item &it)
         cp.static_exit(rel());
         return true;
     case 0xE8: {
+        if (cp.j.funit) cp.j.fu_seeds_.insert(rel());  // a function entry (compile time only)
         li32(T1, it.next);
         ppc_addi(T0, cp.HR(4), (u32)-4);
         cp.ea_hoist = false;

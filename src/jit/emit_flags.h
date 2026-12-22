@@ -11,6 +11,7 @@ namespace jit {
 
 inline void Compiler::store_rec(uint32_t kind, u32 a, u32 bv, u32 r)
 {
+    PurpScope ps(P_COMMIT_FLAGS);
     li(R0, (int32_t)kind);
     ppc_stw(R0, RCPU, OFF_LFK);
     if (pend && pend_undo) {  // rebuild a and b from the result (only R0: flushes happen between instructions)

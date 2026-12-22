@@ -14,6 +14,10 @@ namespace jit {
 // executed (low words; the high words in g_x87ch_hi)
 enum { X87CH_FALLBACK, X87CH_HELPER, X87CH_MMX, X87CH_FSAVE, X87CH_DISPATCH, X87CH_RUNEXIT, X87CH_INLINE, X87CH_N };
 extern uint32_t g_x87ch[16];
+// funit step 3a (jitprof): [0] the unit whose x87 run committed last (0: none, or control left that unit since),
+// [1] that commit's instructions, [2] run starts in the same unit with that state still live, [3] their prologue +
+// the previous commit's instructions (what carrying the model across the edge would save); low words
+extern uint32_t g_fu_x87[4];
 void x87ch_break(int kind);
 int x87ch_reader_kind(const Insn &in, bool interp);  // -1: does not read Cpu.fpu
 // flag folding by cause (jitprof, FLAGMAT lines): [0] emitted call_materialize by consuming opcode, [1] emitted h_cond

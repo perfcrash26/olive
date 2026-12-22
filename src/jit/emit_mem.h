@@ -136,11 +136,12 @@ inline void Compiler::load(unsigned n, u32 a, u32 d, bool sign)
     }
     if (fastmem_on()) {
         mf_count(0);
-        fm_addr(R12, a);  // the window offset (the 0x80000000 mirror and the HLE pool fold in)
+        const u32 ix = fm_index(a);  // the window offset (the 0x80000000 mirror and the HLE pool fold in)
         uint32_t *site = here();
-        if (n == 4) ppc_lwbrx(d, RRAM, R12);
-        else if (n == 2) { ppc_lhbrx(d, RRAM, R12); if (sign) ppc_extshx(d, d, 0); }
-        else { ppc_lbzx(d, RRAM, R12); if (sign) ppc_extsbx(d, d, 0); }
+        if (n == 4) ppc_lwbrx(d, RRAM, ix);
+        else if (n == 2) { ppc_lhbrx(d, RRAM, ix); if (sign) ppc_extshx(d, d, 0); }
+        else { ppc_lbzx(d, RRAM, ix); if (sign) ppc_extsbx(d, d, 0); }
+        if (ix != R12) direct_site(site);
         deferred.push_back({nullptr, here(), cur_k, dirty, 0, n, sign, a, d});
         deferred.back().site = site;
         return;
@@ -281,6 +282,7 @@ inline void Compiler::emit_bare_paths(const Deferred &df)
     dirty = df.dirty;
     pend = df.pr.on, fkind = df.pr.kind, pend_a = df.pr.a, pend_b = df.pr.b, pend_r = df.pr.r, pend_undo = df.pr.undo;
     const uint32_t *checked = here();
+    if (df.direct) rlwinm(R12, df.a, 0, 4, 31);  // (the site did not mask)
     ppc_rlwinmx(R0, R12, 0, 0, 31 - ram_bits, 1);  // cr0.eq: the window offset is inside RAM
     uint32_t *s1 = bc_fwd(BO_FALSE, CR_EQ);
     rlwinm(R0, R12, 20, 12, 31);  // RAM page
@@ -314,15 +316,16 @@ inline void Compiler::store_access(unsigned n, u32 a, u32 v)
     const bool bare = fastmem_on() && j.code_protect() && !j.store_patched(items[cur_k].eip);
     if (bare) {  // W5: code protection: mask, cr7.eq = 1 (dropped again when the store ends the instruction), store
         mf_count(0);
-        rlwinm(R12, a, 0, 4, 31);
-        ppc_cmpl(7, R12, R12, 0);
+        const u32 ix = fm_index(a);
+        ppc_cmpl(7, ix, ix, 0);
         uint32_t *site = here();
-        if (n == 4) ppc_stwbrx(v, RRAM, R12);
-        else if (n == 2) ppc_sthbrx(v, RRAM, R12);
-        else ppc_stbx(v, RRAM, R12);
+        if (n == 4) ppc_stwbrx(v, RRAM, ix);
+        else if (n == 2) ppc_sthbrx(v, RRAM, ix);
+        else ppc_stbx(v, RRAM, ix);
         deferred.push_back({nullptr, here(), cur_k, dirty, 1, n, false, a, v});
         deferred.back().site = site;
         deferred.back().bare = true;
+        deferred.back().direct = ix != R12;
         store_in_insn = true;
         return;
     }
@@ -412,6 +415,22 @@ inline void Compiler::heap_shift()
 inline void Compiler::fast_range(u32 a, unsigned len, bool for_store, std::vector<uint32_t *> &slow)
 {
     const u32 me = 31 - ram_bits;
+    if (j.views_ && j.mirror_inline && !j.excl_redirect_ && !j.excl_pages_ && j.ram_guest_ == 0) {
+        // H1 window views: RAM in either view (the mirror is the physical one); R12 = the window offset, pages by window page
+        auto one = [&](u32 r) {
+            ppc_rlwinmx(R0, r, 0, 1, me, 1);  // cr0.eq: below the RAM size, the mirror bit aside
+            slow.push_back(bc_fwd(BO_FALSE, CR_EQ));
+            fm_addr(R12, r);
+            if (!for_store) return;
+            fm_page();
+            ppc_lbzx(R0, RPAGES, R0);
+            ppc_cmpi(0, R0, 0, 0);
+            slow.push_back(bc_fwd(BO_FALSE, CR_EQ));
+        };
+        if (len > 1) ppc_addi(R11, a, len - 1), one(R11);
+        one(a);
+        return;
+    }
     if (len > 1) {
         ppc_addi(R11, a, len - 1);
         ram_offset(R11);

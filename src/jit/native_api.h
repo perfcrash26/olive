@@ -50,10 +50,38 @@ struct NativeDesc {
 //                 index >= split, split 0: always charge)
 //   DEVICE_FIELD  value = [esp + value_arg]; equal to [[table] + field]: skipped, charge
 //   ALWAYS        ceiling, TIMING ONLY (the call's work is missing): always returns, charge
-//   INPUTS_SAME   [esp + value_arg] == 0 and the guest bytes in ranges equal the copy taken when the call last ran:
-//                 skipped, charge. A miss copies the inputs, then the call runs; a call with a nonzero argument
-//                 forgets the copy (it changes state the skip does not see). For calls whose inputs almost always
-//                 repeat (D3DW input watch) and whose work is pushing those inputs again
+//   INPUTS_SAME   the argument ([esp + value_arg], or ecx with index_from 1: a thiscall's this) == arg and the
+//                 guest bytes in ranges equal the copy taken when the call last ran: skipped, charge. A miss copies
+//                 the inputs, then the call runs; a call with another argument forgets the copy (it changes state
+//                 the skip does not see). For calls whose inputs almost always repeat (D3DW input watch) and whose
+//                 work is pushing those inputs again. extra (optional): derived input words (terms) and a memo:
+//                 with ret_site set, a miss also saves the argument at [esp + ret_arg] and marks the copy pending;
+//                 at ret_site (the call's return address; ret_sig checked) the copy becomes valid only when every
+//                 input still equals it (the call's own stores stayed a fixed point of its inputs) and eax equals
+//                 the saved argument. A hit then also sets eax = [esp + ret_arg]. For flush handlers that return
+//                 the dirty word they were given and whose only other store is to an input word. clear_at: entry
+//                 addresses of routines that overwrite the same GPU state; entering one drops the copy
+// one derived input word: value = [addr] (or [[addr] + off] with TERM_DEREF), & mask, then with TERM_ZERO 1 when the
+// value is zero, else 0 (a pointer the call only tests for null). TERM_GATE: a zero value means the call does
+// nothing (its early exit): it runs, the copy stays (so a skip is always the full path, charged as such)
+struct ApiSkipTerm {
+    enum : uint8_t { TERM_DEREF = 1, TERM_ZERO = 2, TERM_GATE = 4 };
+    uint32_t addr;
+    int16_t off;
+    uint8_t flags;
+    uint32_t mask;
+};
+struct ApiSkipExtra {
+    const ApiSkipTerm *terms;
+    uint8_t terms_n;
+    uint32_t ret_site;  // 0: no memo
+    uint8_t ret_sig[16];
+    uint8_t ret_arg;
+    // entries of other routines that push the same GPU state (e.g. another program load into the same slots): entering
+    // one drops the copy, so the next call runs (dropping is always safe: no signature needed)
+    const uint32_t *clear_at = nullptr;
+    uint8_t clear_n = 0;
+};
 struct ApiSkipDesc {
     enum Kind : uint8_t { STATE_TABLE, DEVICE_FIELD, ALWAYS, INPUTS_SAME };
     const char *name;
@@ -65,14 +93,17 @@ struct ApiSkipDesc {
     uint8_t index_from = 0, value_arg = 4;
     uint32_t bound = 0, table = 0, field = 0, split = 0;
     uint16_t charge = 0, charge_hi = 0;
-    const uint32_t (*ranges)[2] = nullptr;  // INPUTS_SAME: guest {address, bytes} (word multiples, 256 bytes at most)
+    const uint32_t (*ranges)[2] = nullptr;  // INPUTS_SAME: guest {address, bytes} (word multiples; each check word costs a load pair)
     uint8_t ranges_n = 0;
+    uint32_t arg = 0;  // INPUTS_SAME: the argument value the skip accepts (0, or the device for a flush handler)
+    const ApiSkipExtra *extra = nullptr;  // INPUTS_SAME: derived inputs and the memo
 };
 constexpr unsigned API_SKIP_SLOTS = 16;  // apiskip bits 1 .. 1 << 15
 
 // what native bodies may use from the JIT
 int native_page_kind(uint32_t ram_off);                 // 0 plain RAM, 1 JIT code (refuse the store), 2 a write watch only
 void native_invalidate(uint32_t ram_off, uint32_t len);  // after a store to a watched page (as the compiled store path)
+void native_spin_hint();  // the thread is busy-waiting: the scheduler may skip guest time to the next event (spin skip)
 
 }  // namespace jit
 }  // namespace x86

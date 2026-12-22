@@ -250,19 +250,22 @@ bool Compiler::emit_shift(const Item &it)
     // shifts by an immediate / 1 / CL: shl, shr, sar (32-bit)
     case 0xC0: case 0xD0: case 0xD2: case 0xC1: case 0xD1: case 0xD3: {
         const unsigned n = (o & 1) ? sz : 1;
-        if ((in.reg == 0 || in.reg == 1) && n == 4) {  // rol / ror: CF and OF only, nothing when the count is 0
-            const bool cl = o == 0xD3;
-            const unsigned cnt = o == 0xD1 ? 1 : (in.imm & 31);
+        if ((in.reg == 0 || in.reg == 1) && (n == 4 || n == 1)) {  // rol / ror: CF and OF only, nothing when the count is 0
+            // 8-bit: the byte copied into all four bytes, so the 32-bit rotate by any count rotates it mod 8 (item 5)
+            const bool cl = o == 0xD3 || o == 0xD2;
+            const unsigned cnt = (o == 0xD1 || o == 0xD0) ? 1 : (in.imm & 31);
             if (!cl && cnt == 0) {
-                if (in.mod != 3) { ea(in); load(4, T0, T1); store(4, T0, T1); }
+                if (in.mod != 3) { ea(in); load(n, T0, T1); store(n, T0, T1); }
                 return true;
             }
             // a count in CL may be 0 at run time (flags unchanged, the skip below): the flags must already be real EFLAGS
             // on both paths, not only on the rotating one (else later readers saw a stale record; cleanup audit)
             if (cl && flags_live(F_CF | F_OF) && fstate != F_EFLAGS) call_materialize();
             u32 v = T1;
-            if (in.mod != 3) { ea(in); load(4, T0, T1); }
-            else mr(T1, HR(in.rm));
+            if (in.mod != 3) { ea(in); load(n, T0, T1); }
+            else if (n == 4) mr(T1, HR(in.rm));
+            else get8(in.rm, T1);
+            if (n == 1) { ppc_rlwimix(T1, T1, 8, 16, 23, 0); ppc_rlwimix(T1, T1, 16, 0, 15, 0); }
             uint32_t *skip = nullptr;
             if (cl) {
                 rlwinm(T3, HR(1), 0, 27, 31);
@@ -273,18 +276,22 @@ bool Compiler::emit_shift(const Item &it)
             } else {
                 rlwinm(T4, v, in.reg == 0 ? cnt : 32 - cnt, 0, 31);
             }
-            if (in.mod != 3) store(4, T0, T4);
+            if (in.mod != 3) store(n, T0, T4);
             if (flags_live(F_CF | F_OF)) {
                 if (fstate != F_EFLAGS) call_materialize();
-                if (in.reg == 0) { rlwinm(R3, T4, 0, 31, 31); rlwinm(R4, T4, 1, 31, 31); }  // cf = bit 0, msb
-                else { rlwinm(R3, T4, 1, 31, 31); rlwinm(R4, T4, 2, 31, 31); }             // cf = msb, bit 30
+                const unsigned top = n == 4 ? 1 : 25;  // the rotate that brings the msb (bit 31 / bit 7) to bit 0
+                if (in.reg == 0) { rlwinm(R3, T4, 0, 31, 31); rlwinm(R4, T4, top, 31, 31); }  // cf = bit 0, msb
+                else { rlwinm(R3, T4, top, 31, 31); rlwinm(R4, T4, top + 1, 31, 31); }       // cf = msb, the bit below
                 ppc_xorx(R4, R4, R3, 0);  // rol: msb ^ cf; ror: msb ^ bit 30
                 ppc_lwz(R5, RCPU, OFF_EFLAGS);
                 ppc_rlwimix(R5, R3, 0, 31, 31, 0);
                 ppc_rlwimix(R5, R4, 11, 20, 20, 0);
                 ppc_stw(R5, RCPU, OFF_EFLAGS);
             }
-            if (in.mod == 3) mr(def(in.rm), T4);
+            if (in.mod == 3) {
+                if (n == 4) mr(def(in.rm), T4);
+                else set8(in.rm, T4);
+            }
             if (skip) {
                 if (in.mod == 3) { uint32_t *over = b_fwd(); bind(skip); bind(over); }
                 else bind(skip);

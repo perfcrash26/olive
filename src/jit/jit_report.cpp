@@ -17,6 +17,45 @@
 namespace x86 {
 namespace jit {
 
+int Jit::code_part(uintptr_t a, uint32_t &eip) const
+{
+    eip = 0;
+    if (!in_code(a)) return 0;
+    for (const Block *b : all_)
+        if (b->code && b->valid && a - (uintptr_t)b->code < (uintptr_t)b->words * 4) {
+            eip = b->alias_of ? b->alias_of->eip : b->eip;
+            if (!b->ir) return 1;
+            const uint32_t w = (uint32_t)((a - (uintptr_t)b->code) / 4);
+            for (const auto &r : b->cold)
+                if (w >= r.first && w < r.second) return 3;
+            return 2;
+        }
+    return 0;
+}
+
+bool Jit::code_word(uintptr_t a, uint32_t &eip, uint32_t &w, bool &ir, bool &selected) const
+{
+    eip = 0, w = 0, ir = false, selected = false;
+    if (!in_code(a)) return false;
+    for (const Block *b : all_)
+        if (b->code && b->valid && a - (uintptr_t)b->code < (uintptr_t)b->words * 4) {
+            const Block *o = b->alias_of ? b->alias_of : b;
+            eip = o->eip, ir = o->ir, w = (uint32_t)((a - (uintptr_t)o->code) / 4);
+            if (ir) selected = std::find(fu_dump.begin(), fu_dump.end(), eip) != fu_dump.end();
+            else
+                for (const auto &r : t1dump) selected |= eip >= r.first && eip < r.second;
+            return true;
+        }
+    return false;
+}
+
+uint32_t Jit::unit_end(uint32_t entry) const
+{
+    for (const Block *b : all_)
+        if (b->valid && b->ir && b->eip == entry) return b->end;
+    return 0;
+}
+
 bool Jit::block_info(uint32_t eip, uint32_t &ninsn, uint32_t &end)
 {
     Block *b = lookup(eip);
@@ -36,6 +75,8 @@ int Jit::code_op(uintptr_t a, uint32_t &eip, uint16_t &op) const
             eip = b->eip;
             const uint32_t w = (uint32_t)((a - (uintptr_t)b->code) / 4);
             if (w >= b->body_end) return 2;
+            for (const auto &r : b->cold)
+                if (w >= r.first && w < r.second) return 2;
             if (b->pc_ops.empty() || w < b->pc_ops[0].first) return 3;
             size_t lo = 0, hi = b->pc_ops.size();
             while (hi - lo > 1) { const size_t mid = (lo + hi) / 2; if (b->pc_ops[mid].first <= w) lo = mid; else hi = mid; }
@@ -285,6 +326,95 @@ void Jit::report_hot(void (*log)(const char *), int n)
         for (uint16_t o : b->ops) if (k < 560) k += snprintf(line + k, sizeof line - k, " %03x", o);
         log(line);
     }
+}
+
+}  // namespace jit
+}  // namespace x86
+
+namespace x86 {
+namespace jit {
+
+// funit 3a: per executed unit basic block its code, the budget check, the flag-record stores at its end; the x87
+// commit -> start pairs inside one unit (what carrying state across basic blocks would save)
+void Jit::fu_account(const Block *b, uint64_t *t) const
+{
+    if (b->ubbs.empty() && !b->alias_of) {
+        t[4] += (uint64_t)b->execs * b->ninsn;
+        if (fu_seeds_.count(b->eip)) t[5] += (uint64_t)b->execs * b->ninsn;
+    }
+    for (const Block::UnitBB &u : b->ubbs) {
+        t[0] += u.execs;
+        t[1] += (uint64_t)u.execs * u.n;
+        t[2] += (uint64_t)u.execs * (u.words > 5 ? u.words - 5 : 0);  // without the profile counter
+        t[3] += (uint64_t)u.execs * u.flush_words;
+    }
+}
+
+void Jit::funit_report(void (*log)(const char *)) const
+{
+    {
+        // the top tier-1 blocks by instructions (live ones): why their code is not in a unit
+        std::vector<std::pair<uint64_t, const Block *>> top;
+        for (const Block *b : all_)
+            if (b->ubbs.empty() && !b->alias_of && b->execs) top.push_back({(uint64_t)b->execs * b->ninsn, b});
+        std::sort(top.begin(), top.end(), [](const std::pair<uint64_t, const Block *> &a, const std::pair<uint64_t, const Block *> &c) { return a.first > c.first; });
+        char t[1200];
+        int k = snprintf(t, sizeof t, "FUNIT3A top tier-1 blocks (eip:Minsns valid seed refused hot excluded):");
+        for (size_t i = 0; i < top.size() && i < 24 && k < (int)sizeof t - 60; i++) {
+            const Block *b = top[i].second;
+            k += snprintf(t + k, sizeof t - (size_t)k, " %08x:%.1f%s%s%s%s%s", b->eip, (double)top[i].first / 1e6, b->valid ? "" : " dead",
+                          fu_seeds_.count(b->eip) ? " S" : "", fu_refused_.count(b->eip) ? " R" : "", fu_hot_.count(b->eip) ? " H" : "",
+                          fu_excluded_.count(b->eip) ? " X" : "");
+        }
+        log(t);
+    }
+    uint64_t t[6];
+    for (int i = 0; i < 6; i++) t[i] = fu_tot_[i];
+    for (const Block *b : all_) fu_account(b, t);
+    const uint64_t execs = t[0], insns = t[1], words = t[2], flush = t[3], t1_insns = t[4], t1_seed = t[5];
+    char l[600];
+    snprintf(l, sizeof l, "FUNIT3A unit basic blocks executed %llu, guest insns %llu (%.2f per block), code words %llu (%.1f per insn) | "
+             "budget checks %llu words (%.1f %%), flag-record stores at block ends %llu words (%.1f %%) | x87 run starts with this unit's "
+             "state live %u, prologue + commit words %u (%.1f %%)",
+             (unsigned long long)execs, (unsigned long long)insns, execs ? (double)insns / (double)execs : 0.0, (unsigned long long)words,
+             insns ? (double)words / (double)insns : 0.0, (unsigned long long)(2 * execs), words ? 200.0 * (double)execs / (double)words : 0.0,
+             (unsigned long long)flush, words ? 100.0 * (double)flush / (double)words : 0.0, g_fu_x87[2], g_fu_x87[3],
+             words ? 100.0 * (double)g_fu_x87[3] / (double)words : 0.0);
+    log(l);
+    snprintf(l, sizeof l, "FUNIT3A guest insns in tier-1 blocks %llu (at function entries %llu): units run %.1f %% of compiled code's instructions",
+             (unsigned long long)t1_insns, (unsigned long long)t1_seed, insns + t1_insns ? 100.0 * (double)insns / (double)(insns + t1_insns) : 0.0);
+    log(l);
+    snprintf(l, sizeof l, "FUNIT3A rebuilds (a basic block ran after its unit was built) %llu; refused: truncated %u, one basic block %u, too long %u, no room %u, one block ran %u, compile failed %u",
+             (unsigned long long)stats.unit_rebuilds, stats.unit_why[0], stats.unit_why[1], stats.unit_why[2], stats.unit_why[3], stats.unit_why[4], stats.unit_why[5]);
+    log(l);
+}
+
+
+void Jit::report_unit_counts(void (*log)(const char *))
+{
+    if (!fu_count) return;
+    uint64_t tot[6] = {};
+    std::vector<std::pair<uint32_t, const FuSite *>> top;
+    std::map<uint16_t, std::pair<uint64_t, uint64_t>> guards;  // GuardKind << 8 | condition op -> executions, fires
+    for (auto &x : fu_sites) {
+        if (x.kind == 6) { guards[x.op].first += x.n; continue; }
+        if (x.kind == 2) guards[x.op].second += x.n;
+        if (x.n) { tot[x.kind < 6 ? x.kind : 5] += x.n; top.push_back({x.n, &x}); }
+    }
+    std::sort(top.begin(), top.end(), [](const std::pair<uint32_t, const FuSite *> &a, const std::pair<uint32_t, const FuSite *> &b) { return a.first > b.first; });
+    char b[400];
+    int k = snprintf(b, sizeof b, "JITIRC ir insns +%u | taken: slow read %llu slow write %llu guard %llu budget %llu | top", fu_ir_insns - fu_ir_reported,
+                     (unsigned long long)tot[0], (unsigned long long)tot[1], (unsigned long long)tot[2], (unsigned long long)tot[5]);
+    for (size_t i = 0; i < top.size() && i < 12 && k < (int)sizeof b - 24; i++)
+        k += snprintf(b + k, sizeof b - (size_t)k, " %u:%08x:%u", top[i].second->kind, top[i].second->eip, top[i].first);
+    log(b);
+    k = snprintf(b, sizeof b, "JITGUARD kind.op:executed:fired");
+    for (auto &g : guards)
+        if ((g.second.first || g.second.second) && k < (int)sizeof b - 32)
+            k += snprintf(b + k, sizeof b - (size_t)k, " %x:%llu:%llu", g.first, (unsigned long long)g.second.first, (unsigned long long)g.second.second);
+    log(b);
+    fu_ir_reported = fu_ir_insns;
+    for (auto &x : fu_sites) x.n = 0;
 }
 
 }  // namespace jit

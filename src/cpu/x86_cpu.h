@@ -96,12 +96,17 @@ struct Memory {
         if (code_pages[off >> 12] || code_pages[(off + len - 1) >> 12]) code_write(code_ctx, off, len);
     }
 
+    // nativecheck's private view (jit/natives.cpp): called with each host pointer translate hands out, it fills the
+    // pages behind it on first touch. Null everywhere else
+    uint8_t *(*touch)(void *ctx, uint8_t *h, uint32_t len) = nullptr;
+    void *touch_ctx = nullptr;
+
     // host pointer for [addr, addr+len) if it lies inside one region, else nullptr
     uint8_t *translate(uint32_t addr, uint32_t len) const {
         for (int i = 0; i < nregions; i++) {
             const Region &r = regions[i];
             uint32_t off = addr - r.base;
-            if (off < r.size && len <= r.size - off) return r.host + off;
+            if (off < r.size && len <= r.size - off) return __builtin_expect(touch != nullptr, 0) ? touch(touch_ctx, r.host + off, len) : r.host + off;
         }
         return nullptr;
     }

@@ -13,7 +13,10 @@ enum { XR_NONE, XR_LD32, XR_LD64, XR_ST32, XR_ST64, XR_AR32, XR_AR64, XR_ARREG, 
        // the coverage batch: compares, FNSTSW AX, integer loads / stores
        XR_COMM32, XR_COMM64, XR_COMREG, XR_FNSTSW, XR_FILD16, XR_FILD32, XR_FILD64, XR_FIST16, XR_FIST32, XR_FIST64,
        // B4 (x87_div): fdiv / fdivr m32 / m64 / st(i) (and fdiv(r)p), fsqrt
-       XR_DIV32, XR_DIV64, XR_DIVREG, XR_SQRT };
+       XR_DIV32, XR_DIV64, XR_DIVREG, XR_SQRT,
+       // integer memory operands (m32 / m16, exact): fiadd / fimul / fisub(r), fidiv(r), ficom(p)
+       XR_IAR32, XR_IAR16, XR_IDIV32, XR_IDIV16, XR_ICOM32, XR_ICOM16,
+       XR_RNDINT };  // frndint, any rounding control
 
 
 // the value range of a run register: 2^lo <= |v| <= 2^hi, v a multiple of 2^q (X87Model lo / hi / q, clamped)

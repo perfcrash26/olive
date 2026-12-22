@@ -136,6 +136,7 @@ size_t Compiler::x87_block_run(size_t k0)
         x87_lean_plan(k0, n);
         X87Model m = preload(a);
         uint32_t *const pro0 = g_emit;
+        PurpScope ps_enter(P_RELOAD_FPU);
         if (x87_inline()) x87_run_enter_inline(m, rc.to_chain0);
         else {
             mr(R3, RCPU);
@@ -148,7 +149,30 @@ size_t Compiler::x87_block_run(size_t k0)
         for (unsigned r = 0; r < 8; r++)
             if ((m.load >> r) & 1) ppc_lfd(m.fpr[r], RCTX, CTX_X87 + 8 * (3 + r));
         ppc_fmrx(m.fsum(), 16, 0);  // the inexact sum = 0
+        purp_set(P_BODY);  // (the run's body; ps_enter restores the outer purpose at the scope's end)
         if (j.profile) x87ch_start((uint32_t)(g_emit - pro0));
+        if (j.profile && unit) {  // funit 3a: the last commit was this unit's, its state still live
+            const uint32_t pw = (uint32_t)(g_emit - pro0);
+            li32(R11, (uint32_t)(uintptr_t)g_fu_x87);
+            ppc_lwz(R0, R11, 0);
+            li32(R12, (uint32_t)(uintptr_t)b);
+            ppc_cmp(0, R0, R12, 0);
+            uint32_t *no1 = bc_fwd(BO_FALSE, CR_EQ);
+            li32(R12, (uint32_t)(uintptr_t)g_x87ch);
+            ppc_lwz(R0, R12, 0);
+            ppc_cmpi(0, R0, 0, 0);
+            uint32_t *no2 = bc_fwd(BO_TRUE, CR_EQ);
+            ppc_lwz(R12, R11, 8);
+            ppc_addi(R12, R12, 1);
+            ppc_stw(R12, R11, 8);
+            ppc_lwz(R12, R11, 12);
+            ppc_lwz(R0, R11, 4);
+            ppc_addx(R12, R12, R0, 0, 0);
+            addi32(R12, R12, (int32_t)pw);
+            ppc_stw(R12, R11, 12);
+            bind(no1);
+            bind(no2);
+        }
         x87_block_n = 0;
         for (size_t i = 0; i < n; i++) {
             cur_k = (uint32_t)(k0 + i);
@@ -181,6 +205,14 @@ size_t Compiler::x87_block_run(size_t k0)
         uint32_t *const com0 = g_emit;
         x87_run_commit(m, false);
         if (j.profile) x87ch_commit((uint32_t)(g_emit - com0));
+        if (j.profile && unit) {  // funit 3a: this unit committed (and how much)
+            const uint32_t cw = (uint32_t)(g_emit - com0);
+            li32(R11, (uint32_t)(uintptr_t)g_fu_x87);
+            li32(R12, (uint32_t)(uintptr_t)b);
+            ppc_stw(R12, R11, 0);
+            li32(R12, cw);
+            ppc_stw(R12, R11, 4);
+        }
         rc.back = here();
         x87_runs_cold.push_back(std::move(rc));
         guard_reg = -1;

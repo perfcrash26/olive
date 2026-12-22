@@ -93,7 +93,7 @@ inline FlagUse flag_use(const Insn &in)
     case 0x82: return {in.reg == 2 || in.reg == 3 ? F_CF : 0u, F_ARITH};
     case 0x1A4: case 0x1AC: return {0, (in.imm & 31) ? F_ARITH : 0u};
     case 0x1A5: case 0x1AD: return {F_ARITH, F_ARITH};  // CL may be 0 (flags kept)
-    case 0x154: case 0x155: case 0x156: case 0x157: return {0, 0};
+    case 0x150: case 0x151: case 0x152: case 0x153: case 0x154: case 0x155: case 0x156: case 0x157: return {0, 0};
     case 0x112: case 0x113: case 0x114: case 0x115: case 0x116: case 0x117: case 0x1C6: return {0, 0};
     case 0x12A: case 0x12C: case 0x12D: case 0x15D: case 0x15F: case 0x1C2: return {0, 0};
     case 0x12E: case 0x12F: return {0, F_ARITH};
@@ -113,6 +113,7 @@ inline FlagUse flag_use(const Insn &in)
     case 0x158: case 0x159: case 0x15C: case 0x15E:
     case 0x16F: case 0x17F: case 0x170: case 0x161: case 0x162: case 0x169: case 0x16A:  // MMX (mmx_op)
     case 0x1E7: case 0x177: case 0x118:  // movntq, emms, prefetch
+    case 0x1AE:  // sfence, ldmxcsr, stmxcsr, fxsave, fxrstor
         return {0, 0};
     default:
         if (o >= 0xB0 && o <= 0xBF) return {0, 0};

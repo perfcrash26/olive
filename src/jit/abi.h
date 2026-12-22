@@ -38,7 +38,7 @@ static const uint32_t OFF_R = CPU_OFF(r), OFF_EIP = CPU_OFF(eip), OFF_EFLAGS = C
                       OFF_FDS = CPU_OFF(fpu.fds), OFF_FIP = CPU_OFF(fpu.fip), OFF_FDP = CPU_OFF(fpu.fdp),
                       OFF_SEL = CPU_OFF(sel);
 static_assert(sizeof(F80) == 16, "F80 layout: sig at 0, se at 8");
-static const uint32_t CTX_BUDGET = offsetof(Jit::Ctx, budget), CTX_LAST = offsetof(Jit::Ctx, last_exit),
+static const uint32_t CTX_BUDGET = offsetof(Jit::Ctx, budget), CTX_LAST = offsetof(Jit::Ctx, last_exit), CTX_HOT = offsetof(Jit::Ctx, hot),
                       CTX_SCR = offsetof(Jit::Ctx, scratch), CTX_X87 = offsetof(Jit::Ctx, x87),
                       CTX_SPIN = offsetof(Jit::Ctx, spin_ctr), CTX_RRAM = offsetof(Jit::Ctx, rram),
                       CTX_RPAGES = offsetof(Jit::Ctx, rpages);

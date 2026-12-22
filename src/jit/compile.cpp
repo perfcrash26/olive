@@ -93,11 +93,102 @@ void Compiler::emit_item(const Item &it)
     j.stats.op_words[it.in.op & 0x1FF] += (uint64_t)(g_emit - w0), j.stats.op_n[it.in.op & 0x1FF]++;
 }
 
+// INPUTS_SAME derived input word (ApiSkipTerm) into T0 (uses T3)
+void Compiler::api_term(const ApiSkipTerm &t)
+{
+    li32(T3, t.addr);
+    load(4, T3, T0);
+    if (t.flags & ApiSkipTerm::TERM_DEREF) {
+        ppc_addi(T3, T0, t.off);
+        load(4, T3, T0);
+    }
+    if (t.mask != ~0u) {
+        li32(T3, t.mask);
+        ppc_andx(T0, T0, T3, 0);
+    }
+    if (t.flags & ApiSkipTerm::TERM_ZERO) {
+        ppc_cntlzwx(T0, T0, 0);
+        rlwinm(T0, T0, 27, 31, 31);  // 32 leading zeros: 1
+    }
+}
+
+// INPUTS_SAME memo (ApiSkipExtra::ret_site): at the call's return address, a pending copy becomes valid when the
+// inputs still equal it and eax equals the saved argument; else it is dropped
+void Compiler::api_memo_capture()
+{
+    for (size_t i = 0; i < j.api_skip_table().size(); i++) {
+        const ApiSkipDesc &x = j.api_skip_table()[i];
+        if (x.kind != ApiSkipDesc::INPUTS_SAME || !x.extra || x.extra->ret_site != b->eip || !(j.api_skip & x.bit)) continue;
+        const uint8_t *h = c.mem->translate(x.eip, 16), *r = c.mem->translate(x.extra->ret_site, 16);
+        if (!h || memcmp(h, x.sig, 16) || !r || memcmp(r, x.extra->ret_sig, 16)) continue;
+        std::vector<std::pair<const uint8_t *, uint32_t>> in;
+        bool ok = true;
+        for (uint32_t k = 0; k < x.ranges_n && ok; k++) {
+            const uint8_t *p = c.mem->translate(x.ranges[k][0], x.ranges[k][1]);
+            ok = p != nullptr;
+            in.push_back({p, x.ranges[k][1] / 4});
+        }
+        if (!ok) continue;
+        ea_hoist = false;
+        uint32_t *const sh = j.api_shadow(i);
+        std::vector<uint32_t *> bad;
+        li32(T2, (uint32_t)(uintptr_t)sh);
+        ppc_lwz(T0, T2, 0);
+        ppc_cmpli(0, T0, 2, 0);
+        uint32_t *idle = bc_fwd(BO_FALSE, CR_EQ);
+        uint32_t w = 1;
+        for (auto &rg : in) {
+            li32(T3, (uint32_t)(uintptr_t)rg.first);
+            for (uint32_t q = 0; q < rg.second; q++, w++) {
+                ppc_lwz(T0, T3, (int16_t)(4 * q));
+                ppc_lwz(T1, T2, (int16_t)(4 * w));
+                ppc_cmp(0, T0, T1, 0);
+                bad.push_back(bc_fwd(BO_FALSE, CR_EQ));
+            }
+        }
+        for (uint32_t k = 0; k < x.extra->terms_n; k++, w++) {
+            api_term(x.extra->terms[k]);
+            ppc_lwz(T1, T2, (int16_t)(4 * w));
+            ppc_cmp(0, T0, T1, 0);
+            bad.push_back(bc_fwd(BO_FALSE, CR_EQ));
+        }
+        ppc_lwz(T1, T2, (int16_t)(4 * w));  // the saved argument: the call returned it
+        ppc_cmp(0, HR(0), T1, 0);
+        bad.push_back(bc_fwd(BO_FALSE, CR_EQ));
+        li(T0, 1);
+        ppc_stw(T0, T2, 0);
+        uint32_t *done = b_fwd();
+        for (uint32_t *p : bad) bind(p);
+        li(T0, 0);
+        ppc_stw(T0, T2, 0);
+        bind(done);
+        bind(idle);
+    }
+}
+
+// INPUTS_SAME clear_at: a routine that overwrites the state an entry's copy stands for drops that copy at its entry
+void Compiler::api_copy_clear()
+{
+    for (size_t i = 0; i < j.api_skip_table().size(); i++) {
+        const ApiSkipDesc &x = j.api_skip_table()[i];
+        if (x.kind != ApiSkipDesc::INPUTS_SAME || !x.extra || !(j.api_skip & x.bit)) continue;
+        bool at = false;
+        for (uint32_t k = 0; k < x.extra->clear_n; k++) at |= x.extra->clear_at[k] == b->eip;
+        if (!at) continue;
+        li32(T2, (uint32_t)(uintptr_t)j.api_shadow(i));
+        li(T0, 0);
+        ppc_stw(T0, T2, 0);
+    }
+}
+
+
 // T3a API skips (native_api.h ApiSkipDesc): at an installed entry whose apiskip bit is set (code signature checked),
 // compare the new value with what the state already holds; equal: return as the call would (ret N), charged a fixed
 // instruction count; else the call runs. Counters per apiskip bit position in Jit::stats.api_calls / api_skips.
 void Compiler::api_skip_check()
 {
+    api_copy_clear();
+    api_memo_capture();
     const ApiSkipDesc *e = nullptr;
     size_t ei = 0;
     for (size_t i = 0; i < j.api_skip_table().size(); i++) {
@@ -164,15 +255,30 @@ void Compiler::api_skip_check()
             in.push_back({p, e->ranges[k][1] / 4});
         }
         uint32_t *const sh = j.api_shadow(ei);
-        ppc_addi(T0, HR(4), (int16_t)e->value_arg);
-        load(4, T0, T1);  // the argument
+        if (e->index_from == 1) {  // thiscall: ecx
+            mr(T1, HR(1));
+        } else {
+            ppc_addi(T0, HR(4), (int16_t)e->value_arg);
+            load(4, T0, T1);  // the argument
+        }
         li32(T2, (uint32_t)(uintptr_t)sh);
-        ppc_cmpli(0, T1, 0, 0);
+        if (e->arg) {
+            li32(T0, e->arg);
+            ppc_cmp(0, T1, T0, 0);
+        } else {
+            ppc_cmpli(0, T1, 0, 0);
+        }
         uint32_t *zero = bc_fwd(BO_TRUE, CR_EQ);
-        li(T0, 0);  // a nonzero argument: forget the copy, the call runs
+        li(T0, 0);  // another argument: forget the copy, the call runs
         ppc_stw(T0, T2, 0);
         body.push_back(b_fwd());
         bind(zero);
+        for (uint32_t k = 0; e->extra && k < e->extra->terms_n; k++)
+            if (e->extra->terms[k].flags & ApiSkipTerm::TERM_GATE) {  // the call's early exit: it runs, the copy stays
+                api_term(e->extra->terms[k]);
+                ppc_cmpli(0, T0, 0, 0);
+                body.push_back(bc_fwd(BO_TRUE, CR_EQ));
+            }
         std::vector<uint32_t *> miss;
         ppc_lwz(T0, T2, 0);
         ppc_cmpli(0, T0, 1, 0);
@@ -187,6 +293,13 @@ void Compiler::api_skip_check()
                 miss.push_back(bc_fwd(BO_FALSE, CR_EQ));
             }
         }
+        const uint32_t nt = e->extra ? e->extra->terms_n : 0;
+        for (uint32_t k = 0; k < nt; k++, w++) {
+            api_term(e->extra->terms[k]);
+            ppc_lwz(T1, T2, (int16_t)(4 * w));
+            ppc_cmp(0, T0, T1, 0);
+            miss.push_back(bc_fwd(BO_FALSE, CR_EQ));
+        }
         li(T3, (int16_t)e->charge);
         uint32_t *hit = b_fwd();
         for (uint32_t *p : miss) bind(p);  // a miss: take the inputs, mark the copy valid, the call runs
@@ -198,7 +311,17 @@ void Compiler::api_skip_check()
                 ppc_stw(T0, T2, (int16_t)(4 * w));
             }
         }
-        li(T0, 1);
+        for (uint32_t k = 0; k < nt; k++, w++) {
+            api_term(e->extra->terms[k]);
+            ppc_stw(T0, T2, (int16_t)(4 * w));
+        }
+        const bool memo = e->extra && e->extra->ret_site;
+        if (memo) {  // the argument the call should return; valid only after the return site checks it
+            ppc_addi(T0, HR(4), (int16_t)e->extra->ret_arg);
+            load(4, T0, T1);
+            ppc_stw(T1, T2, (int16_t)(4 * w));
+        }
+        li(T0, memo ? 2 : 1);
         ppc_stw(T0, T2, 0);
         body.push_back(b_fwd());
         bind(hit);
@@ -213,6 +336,11 @@ void Compiler::api_skip_check()
     // charged: the entry check already took this block's count; put it back and take the call's instead
     addi32(RBUDGET, RBUDGET, (int32_t)b->ninsn);
     ppc_subfx(RBUDGET, T3, RBUDGET, 0, 0);
+    if (e->kind == ApiSkipDesc::INPUTS_SAME && e->extra && e->extra->ret_site) {  // memo: eax = the argument
+        ppc_addi(T0, HR(4), (int16_t)e->extra->ret_arg);
+        load(4, T0, T1);
+        mr(def(0), T1);
+    }
     // ret N
     const u32 sp = HR(4);
     load(4, sp, T1);
@@ -240,8 +368,9 @@ void Compiler::emit_stubs()
             }
         }
         const uint32_t adjust = b->ninsn - (s.k + 1);  // instructions after the stopping one
-        if (s.kind != Stub::BUDGET && s.pr.on) store_pend(s.pr);  // a plain store kept the flag record: save it first (R0 only)
-        if (s.kind != Stub::BUDGET && s.k < x87_snap_at.size() && x87_snap_at[s.k] >= 0) {
+        PurpScope ps(s.kind == Stub::BUDGET ? P_BUDGET : s.kind == Stub::FAULT_INTERP ? P_INTERP : P_EXIT);
+        if (s.kind != Stub::BUDGET && s.kind != Stub::HOT && s.pr.on) store_pend(s.pr);  // a plain store kept the flag record: save it first (R0 only)
+        if (s.kind != Stub::BUDGET && s.kind != Stub::HOT && s.k < x87_snap_at.size() && x87_snap_at[s.k] >= 0) {
             // inside a block run: the x87 stack is in FPRs; the guest FPU must be current on the way out (a side exit:
             // the run's own inline commit, as at its end; at most two a block)
             if (s.kind == Stub::FAULT_INTERP) mr(T3, R3);  // the interpreter's result
@@ -281,6 +410,14 @@ void Compiler::emit_stubs()
         case Stub::SIDE:  // H1: the jcc ran; the items after it did not
             addi32(RBUDGET, RBUDGET, (int32_t)adjust);
             static_exit(s.eip);
+            break;
+        case Stub::HOT:  // before the budget charge: leave at the entry, the dispatcher compiles the unit
+            li32(R0, s.eip);
+            ppc_stw(R0, RCPU, OFF_EIP);
+            li32(R4, (uint32_t)(uintptr_t)b);
+            ppc_stw(R4, RCTX, CTX_HOT);
+            li(R3, EXIT_DISPATCH);
+            b_to(j.exit_);
             break;
         case Stub::BUDGET:
             ppc_addi(RBUDGET, RBUDGET, b->ninsn);
@@ -340,8 +477,8 @@ static uint32_t scan_flags_from(FlagScan &s, uint32_t addr, uint32_t written, in
 }
 // the flags the code at addr may read before writing them all (decoded, not compiled); the bytes it decoded are
 // added to `ranges`, so that rewriting them also drops the block that relied on this
-static uint32_t live_flags_at(Cpu &c, uint8_t *ram, uint32_t ram_size, uint32_t addr,
-                              std::vector<std::pair<uint32_t, uint32_t>> &ranges)
+uint32_t live_flags_at(Cpu &c, uint8_t *ram, uint32_t ram_size, uint32_t addr,
+                       std::vector<std::pair<uint32_t, uint32_t>> &ranges)
 {
     FlagScan s{c, ram, ram_size, ranges, {}};
     return scan_flags_from(s, addr, 0, 4);
@@ -366,17 +503,20 @@ bool Compiler::compile()
     emit_prologue();
     const bool ended = emit_body();
     if (!ended) {  // fell off the end (size limit or undecodable next instruction)
+        uint32_t *const w0 = g_emit;
         if (live_out) flush_rec(); else drop_rec();
+        if (unit) unit_flush_words += (uint32_t)(g_emit - w0);
         flush();
         static_exit(b->end);
     }
-    j.stats.hot_bytes += (uint32_t)(g_emit - b->code) * 4;
+    j.stats.hot_bytes += (uint32_t)(g_emit - w_start) * 4;
     b->body_end = (uint32_t)(g_emit - b->code);
     emit_x87_cold();
     emit_deferred();
     emit_stubs();
     b->words = (uint32_t)(g_emit - b->code);
-    j.code_.used += b->words * 4;
+    if (!unit) purp_end();
+    if (!unit) j.code_.used += b->words * 4;  // a unit: funit/unit.cpp, once all its blocks are in
     return true;
 }
 
@@ -401,7 +541,7 @@ bool Compiler::decode_block()
         it.eip = pc;
         it.next = pc + it.in.len;
         // follow jmp rel through to its target (superblock): RAM only, at most 4 times, never back into the block
-        if ((it.in.op == 0xEB || it.in.op == 0xE9) && it.in.opsize == 4 && it.in.adsize == 4 && follows < 4 &&
+        if (!unit && (it.in.op == 0xEB || it.in.op == 0xE9) && it.in.opsize == 4 && it.in.adsize == 4 && follows < 4 &&
             items.size() + 2 < max_insns && j.ram_guest_ == 0) {
             const uint32_t target = it.next + (it.in.imm_size == 1 ? (uint32_t)(int32_t)(int8_t)it.in.imm : it.in.imm);
             bool seen = target == b->eip;
@@ -420,7 +560,7 @@ bool Compiler::decode_block()
         // H1: the x87 compare idiom's jcc (fnstsw ax; test ah, imm8 or sahf; jcc): go on in its probed direction (the
         // other one becomes a side exit); unknown yet: the block ends here and probes it (Jit::cmp_follow_mode)
         const unsigned jo = it.in.op;
-        if (((jo >= 0x70 && jo <= 0x7F) || (jo >= 0x180 && jo <= 0x18F)) && it.in.opsize == 4 && it.in.adsize == 4 &&
+        if (!unit && ((jo >= 0x70 && jo <= 0x7F) || (jo >= 0x180 && jo <= 0x18F)) && it.in.opsize == 4 && it.in.adsize == 4 &&
             j.ram_guest_ == 0 && (j.follow_all || cmp_idiom())) {
             const uint32_t target = it.next + (it.in.imm_size == 1 ? (uint32_t)(int32_t)(int8_t)it.in.imm : it.in.imm);
             unsigned pred = j.cmp_follow_mode == 2 ? 1 : j.cmp_follow_mode == 3 ? 2 : 0;
@@ -454,10 +594,20 @@ bool Compiler::decode_block()
         items.push_back(it);
         pc = it.next;
         if (is_control_flow(it.in) || items.size() >= max_insns) break;
+        if (unit && pc >= unit->bb_end) break;
     }
     if (items.empty()) return false;
+    // a unit's basic block longer than a block: the rest becomes a basic block of its own
+    if (unit && pc < unit->bb_end && !unit->end_of.count(pc)) {
+        const Insn &l = items.back().in;
+        const bool call = l.op == 0xE8 || (l.op == 0xFF && l.reg == 2);
+        if (call) unit->ret_sites.insert(pc);  // the code after a call: a basic block its return enters
+        if (call || !is_control_flow(l)) unit->end_of[pc] = unit->bb_end;
+    }
     segs.push_back({seg_start, pc});
     b->first_end = segs[0].second;
+    if (j.funit && !unit)
+        for (auto &sg : segs) j.fu_ran_.insert(sg.first);
     for (size_t i = 1; i < segs.size(); i++) {  // later segments: watched like successor bytes
         const uint8_t *h = c.mem->translate(segs[i].first, 1);
         if (h && h >= j.ram_ && h < j.ram_ + j.ram_size_) {
@@ -467,6 +617,7 @@ bool Compiler::decode_block()
     }
     b->ninsn = (uint32_t)items.size();
     b->end = pc;
+    insn_base = (uint32_t)b->insns.size();
     for (auto &it : items) b->insns.push_back(it.in);
     return true;
 }
@@ -510,8 +661,20 @@ void Compiler::flag_liveness()
 // the spin sample
 void Compiler::emit_prologue()
 {
-    if (j.block_align > 4) j.code_.used = (j.code_.used + j.block_align - 1) & ~(j.block_align - 1);  // block entries on a cache line (power of two)
-    b->code = g_emit = (uint32_t *)(j.code_.base + j.code_.used);
+    if (!unit || unit_first) {
+        if (j.block_align > 4) j.code_.used = (j.code_.used + j.block_align - 1) & ~(j.block_align - 1);  // block entries on a cache line (power of two)
+        b->code = g_emit = (uint32_t *)(j.code_.base + j.code_.used);
+        if (j.purp_on()) purp_begin(&b->purp, b->code);
+    }
+    w_start = g_emit;
+    if (unit) {  // branches to this basic block land on its budget check
+        unit->label[b->eip] = g_emit;
+        auto f = unit->fwd.find(b->eip);
+        if (f != unit->fwd.end()) {
+            for (uint32_t *br : f->second) patch(br, g_emit);
+            unit->fwd.erase(f);
+        }
+    }
     if (j.profile) {
         for (auto &it : items) b->ops.push_back(it.in.op);
         li32(R12, (uint32_t)(uintptr_t)&b->execs);
@@ -519,10 +682,30 @@ void Compiler::emit_prologue()
         ppc_addi(R11, R11, 1);  // (addi with rA = r0 would read 0)
         ppc_stw(R11, R12, 0);
     }
+    // funit: a function entry counts its entries; at funit_hot it asks for its unit (HOT stub)
+    if (j.funit && !unit && j.fu_seeds_.count(b->eip) && !j.fu_refused_.count(b->eip) && j.ram_guest_ == 0) {
+        b->hot = j.funit_hot;
+        li32(R12, (uint32_t)(uintptr_t)&b->hot);
+        ppc_lwz(R11, R12, 0);
+        ppc_addic(R11, R11, (u32)-1, 1);
+        ppc_stw(R11, R12, 0);
+        stubs.push_back({Stub::HOT, bc_fwd(BO_TRUE, CR_EQ), 0, 0, b->eip});
+    }
     // entry: enough budget for the whole block?
     // budget -= n; negative: not enough left (the stub adds n back). The budget never exceeds 2^30.
-    ppc_addic(RBUDGET, RBUDGET, (u32)-(int32_t)b->ninsn, 1);
-    stubs.push_back({Stub::BUDGET, bc_fwd(BO_TRUE, CR_LT), 0, 0, b->eip});
+    {
+        PurpScope ps(P_BUDGET);
+        ppc_addic(RBUDGET, RBUDGET, (u32)-(int32_t)b->ninsn, 1);
+        stubs.push_back({Stub::BUDGET, bc_fwd(BO_TRUE, CR_LT), 0, 0, b->eip});
+    }
+    if (unit && j.profile && b->ubbs.size() < b->ubbs.capacity()) {  // funit 3a: executions of this basic block
+        b->ubbs.push_back({b->eip, 0, 0, 0, 0});
+        li32(R12, (uint32_t)(uintptr_t)&b->ubbs.back().execs);
+        ppc_lwz(R11, R12, 0);
+        ppc_addi(R11, R11, 1);
+        ppc_stw(R11, R12, 0);
+    }
+    if (unit && !unit_first) return;  // the rest belongs to the unit's entry
     if (!j.bench_targets.empty() && std::find(j.bench_targets.begin(), j.bench_targets.end(), b->eip) != j.bench_targets.end()) {
         sync();  // I5 harness: hand the state at this block's entry to the frontend
         mr(R3, RCPU);
@@ -583,6 +766,12 @@ void Compiler::emit_prologue()
 // across a plain store, or flushed, unless the item consumes it
 void Compiler::settle_rec(const Item &it, bool last)
 {
+    uint32_t *const w0 = g_emit;
+    settle_rec_(it, last);
+    if (unit && last) unit_flush_words += (uint32_t)(g_emit - w0);
+}
+void Compiler::settle_rec_(const Item &it, bool last)
+{
         const unsigned op = it.in.op;
         const bool consumer = ((op >= 0x70 && op <= 0x7F) || (op >= 0x180 && op <= 0x18F)) ||
                               ((op >= 0x190 && op <= 0x19F) && it.in.mod == 3) ||
@@ -629,6 +818,7 @@ bool Compiler::emit_body()
         item_stores = 0, last_store_end = nullptr, pend_keep = false;
         ea_hoist = false;
         if (j.pc_map && !it.followed) b->pc_ops.push_back({(uint16_t)std::min<size_t>(g_emit - b->code, 0xFFFF), (uint16_t)(it.in.op & 0x1FF)});
+        if (j.pc_map && !it.followed) b->pc_eip.push_back({(uint16_t)std::min<size_t>(g_emit - b->code, 0xFFFF), it.eip});
         if (it.followed) {  // the jump itself: counted, no code
             j.stats.insns++;
             continue;

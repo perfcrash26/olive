@@ -43,7 +43,7 @@ void Compiler::string_op(const Item &it)
     const bool movs = it.in.op == 0xA4 || it.in.op == 0xA5, rep = it.in.rep == 0xF3;
     std::vector<uint32_t *> slow;
     uint32_t *done = nullptr;
-    if ((size == 1 || size == 4) && j.ram_guest_ == 0 && !j.excl_pages_ && !j.views_ && !j.profile) {
+    if ((size == 1 || size == 4) && j.ram_guest_ == 0 && !j.excl_pages_ && (!j.views_ || j.mirror_inline) && !j.profile) {
         const u32 me = 31 - ram_bits, sh = size == 4 ? 2 : 0;
         ppc_lwz(R0, RCPU, OFF_EFLAGS);
         ppc_andi(R0, R0, 0x400);  // DF
@@ -58,21 +58,28 @@ void Compiler::string_op(const Item &it)
         } else {
             li(R4, (int32_t)size - 1);
         }
-        auto range = [&](u32 off, u32 end, unsigned r) {  // off: the RAM offset (mirror bit folded), end: its last byte
+        // off: the RAM offset (mirror bit folded), end: its last byte; views: their window offsets (the mirror: the physical view)
+        auto range = [&](u32 off, u32 end, unsigned r) {
             rlwinm(off, HR(r), 0, 1, 31);
             ppc_addx(end, off, R4, 0, 0);
             ppc_rlwinmx(R0, end, 0, 0, me, 1);  // cr0.eq: the last byte inside RAM (so the first too)
             slow.push_back(bc_fwd(BO_FALSE, CR_EQ));
+            if (j.views_) {
+                ppc_rlwimix(off, HR(r), 28, 4, 4, 0);
+                ppc_rlwimix(end, HR(r), 28, 4, 4, 0);
+            }
         };
         range(R5, R6, EDI);
-        for (u32 p : {R5, R6}) {  // the destination's first and last page: no JIT code, no armed watch
-            rlwinm(R0, p, 20, 12, 31);
+        for (int q = 0; q < 2; q++) {  // the destination's first and last page: no JIT code, no armed watch
+            const u32 p = q ? R6 : R5;  // (GCC 11 can drop the stores of a list {R5, R6} as dead: backend.cpp)
+            rlwinm(R0, p, 20, j.views_ ? 16 : 12, 31);
             ppc_lbzx(R0, RPAGES, R0);
             ppc_cmpi(0, R0, 0, 0);
             slow.push_back(bc_fwd(BO_FALSE, CR_EQ));
         }
         if (movs) range(R7, R8, ESI);
-        li32(R9, (uint32_t)(uintptr_t)j.ram_);  // host RAM (writable under code protection, as fast_string)
+        // host RAM (writable under code protection, as fast_string); views: the window
+        li32(R9, (uint32_t)(uintptr_t)(j.views_ ? j.rram_ : j.ram_));
         ppc_addx(R5, R5, R9, 0, 0);
         if (movs) ppc_addx(R7, R7, R9, 0, 0);
         li(R10, 0);
@@ -102,7 +109,7 @@ void Compiler::string_op(const Item &it)
     mr(R3, RCPU);
     addi32(R4, RBUDGET, (int32_t)(b->ninsn - cur_k));
     li32(R5, (uint32_t)(uintptr_t)b);
-    li32(R6, (uint32_t)(uintptr_t)&b->insns[cur_k]);
+    li32(R6, (uint32_t)(uintptr_t)&b->insns[insn_base + cur_k]);
     li32(R7, it.in.len | ((it.in.op & 1) ? (unsigned)it.in.opsize : 1u) << 8 | (it.in.rep == 0xF3 ? 1u << 16 : 0));
     call((const void *)h_string);
     ppc_cmpi(0, R3, 0, 0);
@@ -117,12 +124,13 @@ void Compiler::string_op(const Item &it)
 // the interpreter runs this instruction (registers must be flushed); leaves the compile state alone
 void Compiler::interp_call(const Item &it)
 {
+    PurpScope ps(P_INTERP);
     li32(R0, it.eip);
     ppc_stw(R0, RCPU, OFF_EIP);
     mr(R3, RCPU);
     addi32(R4, RBUDGET, (int32_t)(b->ninsn - cur_k));  // budget left before this instruction
     li32(R5, (uint32_t)(uintptr_t)b);
-    li32(R6, (uint32_t)(uintptr_t)&b->insns[cur_k]);
+    li32(R6, (uint32_t)(uintptr_t)&b->insns[insn_base + cur_k]);
     call((const void *)h_interp);
     ppc_cmpi(0, R3, 0, 0);
     uint32_t *bad = bc_fwd(BO_FALSE, CR_EQ);

@@ -1,4 +1,5 @@
 // C helpers called from generated code (slow paths, interpreter steps, strings, x87, conversions)
+#include <math.h>
 #include <stddef.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -123,7 +124,10 @@ uint32_t h_interp(Cpu *c, uint32_t exact_budget, Jit::Block *running, const Insn
     if (g_h.jit->profile) { const int k = x87ch_reader_kind(*in, false); if (k >= 0) x87ch_break(k); }
     if (g_h.jit->profile && c->lf_kind) g_flagprof[2][in->op & 0x1FF]++;
     g_h.jit->stats.fallback_ops[in->op & 0x1FF]++;
-    if (g_h.jit->count_forms) g_h.jit->stats.fallback_forms[(in->op & 0x1FF) * 16 + (in->reg & 7) * 2 + (in->mod != 3)]++;
+    if (g_h.jit->count_forms) {
+        g_h.jit->stats.fallback_forms[(in->op & 0x1FF) * 16 + (in->reg & 7) * 2 + (in->mod != 3)]++;
+        if (in->op >= 0xD8 && in->op <= 0xDF && in->mod == 3) g_h.jit->stats.fallback_x87r[(in->op - 0xD8) * 64 + (in->reg & 7) * 8 + (in->rm & 7)]++;
+    }
     static const int trace_op = getenv("OLIVE_JIT_TRACE_OP") ? (int)strtol(getenv("OLIVE_JIT_TRACE_OP"), nullptr, 16) : -1;
     static int traced;
     if ((int)in->op == trace_op && traced < 5) {  // debugging: which form of this opcode falls back
@@ -144,6 +148,7 @@ uint32_t h_interp(Cpu *c, uint32_t exact_budget, Jit::Block *running, const Insn
 uint32_t h_string(Cpu *c, uint32_t exact_budget, Jit::Block *running, const Insn *in, uint32_t len_rep)
 {
     olive::led::Scope led_(olive::led::L_H_STR);
+    g_h.jit->stats.string_calls++;
     const unsigned len = len_rep & 0xFF, size = (len_rep >> 8) & 0xFF, op = in->op;
     const bool rep = (len_rep >> 16) & 1;
     Jit *jit = g_h.jit;
@@ -297,6 +302,37 @@ uint32_t h_cvtsi2ss(Cpu *c, uint32_t iv, uint32_t xreg)
     }
     c->xmm[xreg][0] = out;
     if (inexact) c->mxcsr |= 0x20;
+    return 1;
+}
+// sqrt / rsqrt / rcp (op 0x51-0x53) of 1 or 4 lanes at src; desc: op | lanes << 8 | register << 12. As the
+// interpreter's (x86_sse.cpp) for normal operands with normal results (sqrt: positive, zeros too); 0: not those
+// (nothing written). A single from the correctly rounded double root is the correctly rounded single root.
+uint32_t h_sse_un(Cpu *c, const uint32_t *src, uint32_t desc)
+{
+    olive::led::Scope led_(olive::led::L_H_MISC);
+    const unsigned op = desc & 0xFF, n = (desc >> 8) & 15, reg = desc >> 12;
+    if (op == 0x51 && ((c->mxcsr >> 13) & 3)) return 0;  // round to nearest only
+    uint32_t out[4];
+    bool pe = false;
+    for (unsigned i = 0; i < n; i++) {
+        const uint32_t a = src[i], e = (a >> 23) & 0xFF;
+        if (op == 0x51 && !(a << 1)) { out[i] = a; continue; }
+        if (e - 1 > 253 || (op != 0x53 && a >> 31)) return 0;
+        float x;
+        memcpy(&x, &a, 4);
+        double r = x;
+        if (op != 0x53) {
+            bool inexact, up;
+            if (!g_x87_fast_sqrt || !sqrt_exact(x, r, inexact, up)) r = sqrt((double)x);
+        }
+        const float f = (float)(op == 0x51 ? r : 1.0 / r);
+        if (op == 0x51) pe |= (double)f * (double)f != (double)x;
+        memcpy(&out[i], &f, 4);
+        if (((out[i] >> 23) & 0xFF) - 1 > 253) return 0;
+    }
+    memcpy(c->xmm[reg], out, 4 * n);
+    if (op != 0x51) c->approx_xmm |= ((1u << n) - 1) << (4 * reg);
+    if (pe) c->mxcsr |= 0x20;
     return 1;
 }
 uint32_t h_fnstsw(Cpu *c)

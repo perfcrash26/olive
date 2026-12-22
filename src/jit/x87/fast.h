@@ -26,6 +26,7 @@ void x87_fast_enter();
 // uses softfloat). g_x87_fast_sqrt off (the self-test failed, e.g. on Cemu): fsqrt keeps the softfloat path.
 bool sqrt_exact(double a, double &r, bool &inexact, bool &up);
 extern bool g_x87_fast_sqrt;
+// item 5 (12-21): fpatan / fprem / fprem1 / fptan / fsincos are on the fast path too (console x5 / x5m: neutral, kept)
 // once, before the first use (x87_fast_enter): sqrt_exact against softfloat on 4096 values; any difference (an
 // emulator whose fmadd is not fused, e.g. Cemu) turns it off. 1 passed, 0 failed (off), -1 not run
 extern int g_x87_fast_sqrt_selftest;

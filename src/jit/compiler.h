@@ -15,6 +15,8 @@
 #include <stddef.h>
 #include <stdint.h>
 
+#include <map>
+#include <set>
 #include <vector>
 
 #include "cpu/x86_decode.h"
@@ -28,10 +30,27 @@
 namespace x86 {
 namespace jit {
 
+// a function unit being compiled (funit/unit.cpp): one Compiler per basic block, all into one Block's code; a static
+// exit to another basic block of the unit becomes a direct branch to it
+struct UnitCtx {
+    uint32_t bb_end = 0;                                // the basic block being compiled ends here
+    std::map<uint32_t, uint32_t> end_of;                // basic block start -> end
+    std::map<uint32_t, uint32_t *> label;               // compiled basic blocks: their code
+    std::map<uint32_t, std::vector<uint32_t *>> fwd;    // branches to basic blocks not compiled yet
+    std::set<uint32_t> ret_sites;                       // basic blocks after a call: entered by its return (aliases)
+};
+
 struct Compiler {
     Jit &j;
     Cpu &c;
     Jit::Block *b;
+    UnitCtx *unit = nullptr;   // a function unit's basic block (b->eip is its start, b->ninsn its length while compiling)
+    bool unit_first = true;    // the unit's entry block (the whole prologue; later blocks only charge the budget)
+    uint32_t insn_base = 0;    // this compile's first instruction in b->insns
+    uint32_t *w_start = nullptr;  // this compile's first code word
+    void unit_branch(uint32_t target);
+    void fu_left();
+    uint32_t unit_flush_words = 0;  // funit 3a: flag-record stores at this basic block's end
     // one decoded guest instruction of the block
     struct Item {
         Insn in;
@@ -58,7 +77,7 @@ struct Compiler {
     };
     // the ways out of the block's body other than its final branch, emitted after it (emit_stubs)
     struct Stub {
-        enum Kind { FAULT_PRE, FAULT_INTERP, DYN_EXIT_INTERP, INVAL_NEXT, BUDGET, SIDE } kind;  // SIDE: a side jcc's exit (eip: its target)
+        enum Kind { FAULT_PRE, FAULT_INTERP, DYN_EXIT_INTERP, INVAL_NEXT, BUDGET, SIDE, HOT } kind;  // HOT: funit entry count reached  // SIDE: a side jcc's exit (eip: its target)
         uint32_t *br;
         uint32_t k, dirty, eip;
         PendRec pr = {};  // a flag record still in registers at the branch (plain stores keep it)
@@ -76,8 +95,12 @@ struct Compiler {
     void emit_prologue();
     bool emit_body();
     void settle_rec(const Item &it, bool last);
+    void settle_rec_(const Item &it, bool last);
     bool x87_run_at(const Item &it);
     bool poll_block() const;          // a busy-wait candidate (spin_detect)
+    void api_term(const ApiSkipTerm &t);  // INPUTS_SAME derived input into T0 (compile.cpp)
+    void api_memo_capture();              // INPUTS_SAME memo: the check at the return site
+    void api_copy_clear();                // INPUTS_SAME clear_at: drop a copy at another routine's entry
     void api_skip_check();            // T3a (Jit::api_skip): a repeated library state call returns at its entry
     void emit_item(const Item &it);   // one ordinary item: its code or the interpreter, the store-to-code exit
     void emit_stubs();
@@ -211,6 +234,7 @@ struct Compiler {
         uint32_t *site = nullptr;  // fastmem: the access that faults into this slow path (Jit::fault_stub)
         bool inval_exit = false;   // leave to the next instruction when the helper invalidated (its only store)
         bool bare = false;         // W5: a fastmem store without the page check (code protection)
+        bool direct = false;       // a bare store without the mask (Jit::fm_direct): R12 is not set
         PendRec pr = {};           // the pending flag record at the access (its stubs save it)
     };
     std::vector<Deferred> deferred;
@@ -297,7 +321,15 @@ struct Compiler {
     bool fastmem_on() const { return j.fastmem() && !j.excl_pages_ && j.ram_guest_ == 0; }
     void fm_addr(u32 d, u32 a);  // the fastmem window offset of guest address a
     // R0 = the store page table index of window offset R12 (views: by window page; else the RAM page of the low 26 bits)
-    void fm_page() { rlwinm(R0, R12, 20, j.views_ ? 16 : 18, 31); }
+    void fm_page(u32 ix = R12) { rlwinm(R0, ix, 20, j.views_ ? 16 : 18, 31); }
+    // the register with the window index of guest address a: a itself (Jit::fm_direct), else R12 = its window offset
+    u32 fm_index(u32 a)
+    {
+        if (j.direct(items[cur_k].eip)) return a;
+        fm_addr(R12, a);
+        return R12;
+    }
+    void direct_site(const uint32_t *site) { j.direct_sites_[(uint32_t)(uintptr_t)site] = {items[cur_k].eip, b, 0}; }
     // memory accesses compiled by path (Jit::Block::mf: fastmem, hoisted, segment, checked, ea())
     void mf_count(int f) { if (b->mf[f] < 0xFFFF) b->mf[f]++; }
 
@@ -351,13 +383,7 @@ struct Compiler {
     void interp_call(const Item &it);
     // SSE (comp_sse.cpp)
     bool sse(const Item &it);  // the dispatch
-    bool sse_move(const Item &it);
-    bool sse_convert(const Item &it);
-    bool sse_compare(const Item &it);
-    bool sse_logic(const Item &it);
-    bool sse_arith(const Item &it);
-    bool sse_shuffle(const Item &it);
-    bool sse_minmax_cmp(const Item &it);
+    struct SseHost;
     // MMX (comp_mmx.cpp)
     bool mmx(const Item &it);  // the dispatch
     bool mmx_op(const Item &it);

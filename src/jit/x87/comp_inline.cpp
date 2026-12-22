@@ -553,7 +553,7 @@ void Compiler::x87_slow(const Item &it)
 {
     const Insn &in = it.in;
     mr(R3, RCPU);
-    li32(R4, (uint32_t)(uintptr_t)&b->insns[cur_k]);
+    li32(R4, (uint32_t)(uintptr_t)&b->insns[insn_base + cur_k]);
     if (in.mod != 3) mr(R5, T0);
     else li(R5, 0);
     li32(R6, it.eip);

@@ -221,7 +221,11 @@ bool sqrt_exact(double a, double &r, bool &inexact, bool &up)
     double s = a * y;
     s = __builtin_fma(__builtin_fma(-s, s, a), 0.5 * y, s);  // within an ulp of sqrt(a)
     // the exact residuals (a - c * c is representable for c within an ulp of sqrt(a)) of s and its neighbours
-    const double hi = nextafter(s, 0x1p1023), lo = nextafter(s, 0.0);
+    uint64_t sb;  // s is positive and normal: its neighbours are its bits +- 1
+    double hi, lo;
+    memcpy(&sb, &s, 8);
+    const uint64_t hb = sb + 1, lb = sb - 1;
+    memcpy(&hi, &hb, 8), memcpy(&lo, &lb, 8);
     const double rs = __builtin_fma(-s, s, a), rh = __builtin_fma(-hi, hi, a), rl = __builtin_fma(-lo, lo, a);
     double c = s, rc = rs;
     if (fabs(rh) < fabs(rc)) c = hi, rc = rh;
@@ -511,12 +515,92 @@ bool x87_fast(Cpu &c, const Insn &in, uint32_t addr, uint32_t eip)
                 f.sw = (uint16_t)(sw & ~SW_C1);
                 break;
             }
+            if (reg == 4 && (i == 4 || i == 5)) {  // ftst / fxam (item 5): a normal value or a zero only
+                if (!x.full(0)) return false;
+                const F80 a = f.st[x.phys(0)];
+                const unsigned e = a.se & 0x7FFF;
+                const bool s = (a.se >> 15) != 0, zero = e == 0 && a.sig == 0, normal = e != 0 && e != 0x7FFF && (a.sig >> 63);
+                if (!zero && !normal) return false;  // NaN, infinity, denormal, unnormal: the interpreter
+                // ftst: compare with +0 (C1 cleared); fxam: class (zero C3, normal C2) and C1 = the sign
+                const uint16_t cc = i == 4 ? (uint16_t)(zero ? SW_C3 : s ? SW_C0 : 0) : (uint16_t)((zero ? SW_C3 : SW_C2) | (s ? SW_C1 : 0));
+                f.sw = (uint16_t)((sw & ~(SW_C0 | SW_C1 | SW_C2 | SW_C3)) | cc);
+                break;
+            }
             if (reg == 4 && (i == 0 || i == 1)) {  // fchs / fabs
                 if (!x.full(0)) return false;
                 F80 a = f.st[x.phys(0)];
                 a.se = i == 0 ? (uint16_t)(a.se ^ 0x8000) : (uint16_t)(a.se & 0x7FFF);
                 x.set(0, a);
                 f.sw = (uint16_t)(sw & ~SW_C1);
+                break;
+            }
+            if ((reg == 6 && (i == 3 || i == 5)) || (reg == 7 && i == 0)) {
+                // item 5 (12-21): fpatan / fprem1 / fprem, the interpreter's steps (cpu/x86_x87.cpp, x86_x87_model.h) for
+                // normal operands only; zeros, infinities, NaNs, denormals, unnormals: the interpreter
+                if (!x.masks_ok() || !x.full(0) || !x.full(1)) return false;
+                const F80 a = f.st[x.phys(0)], b = f.st[x.phys(1)];
+                auto nrm = [](const F80 &v) { const unsigned e = v.se & 0x7FFF; return e != 0 && e != 0x7FFF && (v.sig >> 63); };
+                if (!nrm(a) || !nrm(b)) return false;
+                const int ea = (int)(a.se & 0x7FFF), eb = (int)(b.se & 0x7FFF);
+                if (reg == 6 && i == 3) {  // fpatan: st1 = atan2(st1, st0) on the operands scaled together (X87::split), pop
+                    auto split = [](const F80 &v) { const double m = ldexp((double)v.sig, -63); return (v.se >> 15) ? -m : m; };
+                    const int top = ea > eb ? ea : eb;
+                    const double r = atan2(ldexp(split(b), eb - top), ldexp(split(a), ea - top));
+                    float64_t o;
+                    memcpy(&o.v, &r, 8);
+                    const extFloat80_t R = f64_to_extF80(o);  // X87::from_d
+                    x.set(1, F80{R.signif, R.signExp});
+                    x.pop();
+                    c.approx_st |= 1;  // as X87::approx(0) after the pop
+                    c.undef_fsw |= SW_C1 | SW_PE | 0x10;
+                    f.sw = (uint16_t)((sw & ~SW_C1) | SW_PE);
+                    break;
+                }
+                // fprem (chopped quotient) / fprem1 (nearest): X87::fprem's shift-subtract division of the significands
+                const bool ieee = reg == 6;
+                bool sign = (a.se >> 15) != 0;
+                const uint64_t A = a.sig, B = b.sig;
+                const int d = ea - eb;
+                uint64_t q = 0, r = A;
+                int rexp;
+                uint16_t nsw = (uint16_t)(sw & ~(SW_C0 | SW_C1 | SW_C2 | SW_C3));
+                if (d < 0 && !(ieee && d == -1 && A > B)) { f.sw = nsw; break; }  // |st0| < |st1|: unchanged, quotient 0
+                bool partial = false;
+                if (d < 0) {  // fprem1, |a| > |b| / 2: quotient 1
+                    rexp = ea;
+                    r = B - (A - B);
+                    sign = !sign;
+                    q = 1;
+                } else {
+                    partial = d >= 64;
+                    const int steps = partial ? 32 + (d % 32) : d;
+                    for (int k = 0; k <= steps; k++) {
+                        bool carry = false;
+                        if (k) { carry = r >> 63; r <<= 1; }
+                        q <<= 1;
+                        if (carry || r >= B) { r -= B; q |= 1; }
+                    }
+                    rexp = partial ? ea - steps : eb;
+                    if (!partial && ieee) {
+                        const bool carry = r >> 63;
+                        const uint64_t r2 = r << 1;
+                        if (carry || r2 > B || (r2 == B && (q & 1))) { r = B - r; sign = !sign; q++; }
+                    }
+                }
+                if (partial) nsw |= SW_C2;
+                else nsw |= (uint16_t)(((q >> 2) & 1 ? SW_C0 : 0) | ((q >> 1) & 1 ? SW_C3 : 0) | (q & 1 ? SW_C1 : 0));
+                F80 res;
+                if (r == 0) {
+                    res = F80{0, (uint16_t)(a.se & 0x8000)};
+                } else {
+                    const int sh = __builtin_clzll(r);
+                    uint64_t s = r << sh;
+                    int ex = rexp - sh;
+                    if (ex < 1) { s >>= (1 - ex); ex = 0; }
+                    res = F80{s, (uint16_t)((sign ? 0x8000 : 0) | ex)};
+                }
+                x.set(0, res);
+                f.sw = nsw;
                 break;
             }
             if (reg == 7 && i == 2) {  // fsqrt: at 53-bit precision the correctly rounded double square root
@@ -572,13 +656,16 @@ bool x87_fast(Cpu &c, const Insn &in, uint32_t addr, uint32_t eip)
                 f.sw = (uint16_t)((sw & ~SW_C1) | (inexact ? SW_PE : 0) | (up ? SW_C1 : 0));
                 break;
             }
-            if (reg == 7 && (i == 6 || i == 7)) {  // fsin / fcos: the interpreter's X87::trig, step for step
-                if (!x.masks_ok() || !x.full(0)) return false;
+            if ((reg == 7 && (i == 6 || i == 7 || i == 3)) || (reg == 6 && i == 2)) {
+                // fsin / fcos / fsincos / fptan (the last two: item 5, 12-21): the interpreter's X87::trig, step for step
+                const unsigned which = reg == 6 ? 3 : i == 3 ? 2 : i - 6;  // 0 sin 1 cos 2 sincos 3 tan
+                if (!x.masks_ok() || !x.full(0) || (which >= 2 && !x.push_ok())) return false;
                 const F80 a = f.st[x.phys(0)];
                 const unsigned e = a.se & 0x7FFF;
                 const uint16_t nsw = (uint16_t)(sw & ~(SW_C1 | SW_C2));
-                if (e == 0 && a.sig == 0) {  // +-0: fsin keeps it, fcos is 1 (exact, no PE)
-                    if (i == 7) x.set(0, F80{1ull << 63, 0x3FFF});
+                if (e == 0 && a.sig == 0) {  // +-0: fsin keeps it, fcos is 1, fsincos / fptan push 1 (exact, no PE)
+                    if (which == 1) x.set(0, F80{1ull << 63, 0x3FFF});
+                    else if (which >= 2) x.push(F80{1ull << 63, 0x3FFF});
                     f.sw = nsw;
                     break;
                 }
@@ -613,12 +700,12 @@ bool x87_fast(Cpu &c, const Insn &in, uint32_t addr, uint32_t eip)
                 const int q = (int)((int64_t)k & 3);
                 const double r = f64(rr), sr = sin(r), cr = cos(r);
                 const double sn[4] = {sr, cr, -sr, -cr}, cs[4] = {cr, -sr, -cr, sr};
-                float64_t out;
-                const double v = i == 6 ? sn[q] : cs[q];
-                memcpy(&out.v, &v, 8);
-                const extFloat80_t o = f64_to_extF80(out);  // X87::from_d
-                x.set(0, F80{o.signif, o.signExp});
-                c.approx_st |= 1;  // as X87::approx(0)
+                auto fd = [](double v) { float64_t o; memcpy(&o.v, &v, 8); const extFloat80_t r = f64_to_extF80(o); return F80{r.signif, r.signExp}; };  // X87::from_d
+                const double sx = sn[q], cx = cs[q];
+                if (which == 0) x.set(0, fd(sx)), c.approx_st |= 1;  // as X87::approx(0)
+                else if (which == 1) x.set(0, fd(cx)), c.approx_st |= 1;
+                else if (which == 2) x.set(0, fd(sx)), x.push(fd(cx)), c.approx_st |= 3;  // approx(0), approx(1) after the push
+                else x.set(0, fd(sx / cx)), x.push(F80{1ull << 63, 0x3FFF}), c.approx_st |= 2;  // tan, then 1; approx(1)
                 c.undef_fsw |= SW_C1 | SW_PE | 0x10;  // C1, PE, UE
                 f.sw = (uint16_t)(nsw | SW_PE);
                 break;

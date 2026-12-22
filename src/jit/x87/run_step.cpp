@@ -28,6 +28,7 @@ namespace x86 {
 namespace jit {
 // 0.5 for the square root's Newton steps (x87/fast.cpp sqrt_exact)
 alignas(8) static const double g_div_k[1] = {0.5};
+alignas(8) static const double g_rnd_k[2] = {0x1p52, 1.0};  // frndint
 // doubles the coverage forms use: 2^52 + 2^31 (signed int32 -> double), 2^52 (unsigned), 2^32, the FIST range limits
 alignas(8) static const uint32_t g_cover_k[] = {0x43300000, 0x80000000, 0x43300000, 0, 0x41F00000, 0,
                                                 0x40DFFFC0, 0, 0x41DFFFFF, 0xFFC00000};
@@ -74,13 +75,16 @@ struct X87Step {
             ppc_faddx(m.fsum(), m.fsum(), 9, 0);
         }
     }
-    // R12 = the RAM offset of the operand (T0 = its address); true: fastmem, each access is a fault site (site())
+    u32 mx = R12;  // after mem_at: the register with the operand's RAM offset (a load's address itself: Jit::fm_direct)
+    // mx = the RAM offset of the operand (T0 = its address); true: fastmem, each access is a fault site (site())
     bool mem_at(unsigned len, bool store)
     {
         c.ea(in);
         c.ea_hoist = false;
+        mx = R12;
         if (c.fastmem_on()) {
-            c.fm_addr(R12, T0);  // the window offset, as the integer fastmem path
+            if (store) c.fm_addr(R12, T0);  // the window offset, as the integer fastmem path
+            else mx = c.fm_index(T0);
             if (store) {  // a page with JIT code: the exact path (it invalidates)
                 c.fm_page();
                 ppc_lbzx(R0, RPAGES, R0);
@@ -106,7 +110,12 @@ struct X87Step {
         c.fast_range(T0, len, store, rc->bails[bi].br);
         return false;
     }
-    void site() { if (fm) rc->bails[bi].sites.push_back(here()); }
+    void site()
+    {
+        if (!fm) return;
+        rc->bails[bi].sites.push_back(here());
+        if (mx != R12) c.direct_site(here());
+    }
     // the model: reads (a slot still in memory is loaded by the prologue), pushes, pops, writes
     int read(unsigned i)
     {
@@ -150,7 +159,7 @@ struct X87Step {
         fm = mem_at(len, false);
         if (len == 4) {
             site();
-            ppc_lwbrx(R8, RRAM, R12);
+            ppc_lwbrx(R8, RRAM, mx);
             // exponent - 1 > 0xFD: zero / denormal (exp 0) or NaN / infinity (exp 0xFF); R9 in the cold code
             rlwinm(R10, R8, 9, 24, 31);
             ppc_addi(R10, R10, (u32)-1);
@@ -161,8 +170,8 @@ struct X87Step {
             ppc_lfs(fr, RCTX, CTX_X87 + 88);
         } else {
             site();
-            ppc_lwbrx(R8, RRAM, R12);  // low word
-            ppc_addi(R11, R12, 4);
+            ppc_lwbrx(R8, RRAM, mx);  // low word
+            ppc_addi(R11, mx, 4);
             site();
             ppc_lwbrx(R9, RRAM, R11);
             rlwinm(R10, R9, 0, 1, 31);
@@ -176,6 +185,49 @@ struct X87Step {
             ppc_lfd(fr, RCTX, CTX_X87 + 88);
         }
         c.x87_note_fdp(m);
+    }
+    // FPR fr = the int32 in src, exact: (2^52 + 2^31 + x) - (2^52 + 2^31)
+    void i32_to_d(u32 src, u32 fr)
+    {
+        ppc_xoris(R9, src, 0x8000);
+        li32(R10, 0x43300000);
+        ppc_stw(R10, RCTX, CTX_X87 + 88);
+        ppc_stw(R9, RCTX, CTX_X87 + 92);
+        ppc_lfd(fr, RCTX, CTX_X87 + 88);
+        li32(R11, (uint32_t)(uintptr_t)g_cover_k);
+        ppc_lfd(10, R11, 0);
+        ppc_fsubx(fr, fr, 10, 0);
+    }
+    // an m16 / m32 integer operand into FPR fr (exact: no value guards)
+    void load_int(unsigned len, u32 fr)
+    {
+        fm = mem_at(len, false);
+        site();
+        if (len == 2) {
+            ppc_lhbrx(R8, RRAM, mx);
+            ppc_extshx(R8, R8, 0);
+        } else ppc_lwbrx(R8, RRAM, mx);
+        i32_to_d(R8, fr);
+        c.x87_note_fdp(m);
+    }
+    // the memory operand of an arithmetic / compare form into FPR fr, and its range
+    void load_operand(u32 fr)
+    {
+        switch (kind) {
+        case XR_IAR32: case XR_IDIV32: case XR_ICOM32: load_int(4, fr); break;
+        case XR_IAR16: case XR_IDIV16: case XR_ICOM16: load_int(2, fr); break;
+        case XR_AR32: case XR_DIV32: case XR_COMM32: load_mem(4, fr); break;
+        default: load_mem(8, fr); break;
+        }
+    }
+    Iv operand_iv() const
+    {
+        switch (kind) {
+        case XR_IAR32: case XR_IDIV32: case XR_FILD32: return {0, 31, 0};
+        case XR_IAR16: case XR_IDIV16: case XR_FILD16: return {0, 15, 0};
+        case XR_AR32: case XR_DIV32: return IV_M32;
+        default: return IV_ANY;
+        }
     }
     // the result range of a k b (kk 1 mul, 0 add, 4 sub, 5 subr), whether the guard is provably not needed, and the
     // error's quantum. Exact results stay normal doubles: mul >= 2^-1022 with an exact fmsub error (q >= -1074), add
@@ -260,17 +312,17 @@ struct X87Step {
         m.c1_pair = false, m.has_mem = true, m.mem_ss = in.ss_default;
         return true;
     }
-    // fadd / fmul / fsub / fsubr m32 / m64: st0 = st0 k operand (the lean form when the ranges prove it exact-safe)
+    // fadd / fmul / fsub / fsubr m32 / m64, fiadd .. fisubr m32 / m16: st0 = st0 k operand (the lean form when the ranges prove it exact-safe)
     bool fop_mem()
     {
         const int a = read(0), n = a < 0 ? -1 : m.alloc();
         if (n < 0) return false;
         bool safe;
         int qerr;
-        const Iv ia = iv(a), ib = kind == XR_AR32 ? IV_M32 : IV_ANY;
+        const Iv ia = iv(a), ib = operand_iv();
         const Iv r = (k == 5) ? plan(k, ib, ia, safe, qerr) : plan(k, ia, ib, safe, qerr);
         if (rc) {
-            load_mem(kind == XR_AR32 ? 4 : 8, 0);
+            load_operand(0);
             if (safe) arith_lean(k, (u32)a, 0, (u32)n, qerr), c.j.stats.x87_lean_ops++;
             else arith(k, (u32)a, 0, (u32)n);
         }
@@ -408,7 +460,7 @@ struct X87Step {
         m.c1_pair = false, m.has_mem = true, m.mem_ss = in.ss_default;
         return true;
     }
-    // fcom / fcomp / fcompp / fucom(p)(p) m32 / m64 / st(i): C3 C2 C0 from an exact compare (no NaN under the guards)
+    // fcom / fcomp / fcompp / fucom(p)(p) m32 / m64 / st(i), ficom(p): C3 C2 C0 from an exact compare (no NaN under the guards)
     bool fcom()
     {
         const int a = read(0);
@@ -417,7 +469,7 @@ struct X87Step {
         if (kind == XR_COMREG && (b = read(k == 2 ? 1u : in.rm)) < 0) return false;
         if (k == 2 && m.state[m.slot(1)] != 1) return false;
         if (rc) {
-            if (kind != XR_COMREG) load_mem(kind == XR_COMM32 ? 4 : 8, 0);
+            if (kind != XR_COMREG) load_operand(0);
             ppc_fcmpu(1, (u32)a, kind == XR_COMREG ? (u32)b : 0);
             bail_br(bc_fwd(BO_TRUE, 4 * 1 + CR_SO));  // unordered: the exact path
             li(R3, 0x4000);
@@ -477,33 +529,14 @@ struct X87Step {
         const int n = m.alloc();
         if (n < 0) return false;
         if (rc) {
-            const unsigned len = kind == XR_FILD16 ? 2 : kind == XR_FILD32 ? 4 : 8;
-            fm = mem_at(len, false);
-            auto i32_to_d = [&](u32 src, u32 fr) {  // (2^52 + 2^31 + x) - (2^52 + 2^31), exact
-                ppc_xoris(R9, src, 0x8000);
-                li32(R10, 0x43300000);
-                ppc_stw(R10, RCTX, CTX_X87 + 88);
-                ppc_stw(R9, RCTX, CTX_X87 + 92);
-                ppc_lfd(fr, RCTX, CTX_X87 + 88);
-                li32(R11, (uint32_t)(uintptr_t)g_cover_k);
-                ppc_lfd(10, R11, 0);
-                ppc_fsubx(fr, fr, 10, 0);
-            };
-            if (len == 2) {
-                site();
-                ppc_lhbrx(R8, RRAM, R12);
-                ppc_extshx(R8, R8, 0);
-                i32_to_d(R8, (u32)n);
-            } else if (len == 4) {
-                site();
-                ppc_lwbrx(R8, RRAM, R12);
-                i32_to_d(R8, (u32)n);
-            } else {
-                ppc_addi(R11, R12, 4);
+            if (kind != XR_FILD64) load_int(kind == XR_FILD16 ? 2 : 4, (u32)n);
+            else {
+                fm = mem_at(8, false);
+                ppc_addi(R11, mx, 4);
                 site();
                 ppc_lwbrx(R7, RRAM, R11);  // high word
                 site();
-                ppc_lwbrx(R8, RRAM, R12);  // low word
+                ppc_lwbrx(R8, RRAM, mx);  // low word
                 ppc_addis(R10, R7, 0x0020);  // |high| < 2^21: the value fits a double exactly
                 rlwinm(R10, R10, 10, 22, 31);
                 ppc_cmpli(0, R10, 0, 0);
@@ -517,10 +550,10 @@ struct X87Step {
                 ppc_fsubx(0, 0, 10, 0);
                 ppc_lfd(10, R11, 16);  // 2^32
                 ppc_fmaddx((u32)n, 9, 0, 10, 0);  // high * 2^32 + low (fmadd: A * C + B), exact below 2^53
+                c.x87_note_fdp(m);
             }
-            c.x87_note_fdp(m);
         }
-        set_iv(n, {0, kind == XR_FILD16 ? 15 : kind == XR_FILD32 ? 31 : 53, 0});
+        set_iv(n, kind == XR_FILD64 ? Iv{0, 53, 0} : operand_iv());
         push(n);
         m.c1_pair = false, m.has_mem = true, m.mem_ss = in.ss_default;
         return true;
@@ -568,7 +601,7 @@ struct X87Step {
         m.c1_pair = true, m.has_mem = true, m.mem_ss = in.ss_default;
         return true;
     }
-    // fdiv / fdivr m32 / m64 / st(i) (B4): n = a / b (k 6) or b / a (k 7), x87_fast's arith rules
+    // fdiv / fdivr m32 / m64 / st(i) (B4), fidiv(r): n = a / b (k 6) or b / a (k 7), x87_fast's arith rules
     bool fdiv()
     {
         int a, b = 0;
@@ -583,7 +616,7 @@ struct X87Step {
         } else {
             a = read(0);
             if (a < 0) return false;
-            ib = kind == XR_DIV32 ? IV_M32 : IV_ANY;
+            ib = operand_iv();
         }
         const int n = m.alloc();
         if (n < 0) return false;
@@ -595,7 +628,7 @@ struct X87Step {
         if (r.lo > r.hi) r.lo = IV_BAND.lo;
         r.q = r.lo - 52;
         if (rc) {
-            if (kind != XR_DIVREG) load_mem(kind == XR_DIV32 ? 4 : 8, 0);
+            if (kind != XR_DIVREG) load_operand(0);
             // the residual a - n * b is exact for a quotient in the band and |a| >= 2^-900 (x87_fast op2's bound);
             // the error a / b - n has its sign times b's
             ppc_fdivx((u32)n, ra, rb, 0);
@@ -624,6 +657,61 @@ struct X87Step {
         if (pop) do_pop();
         m.c1_pair = true;
         if (kind != XR_DIVREG) m.has_mem = true, m.mem_ss = in.ss_default;
+        return true;
+    }
+    // frndint: n = a to nearest ((a + c) - c, c = +-2^52), one step back for the directed modes (RC read here, so the
+    // run need not have the standard control word); |a| >= 2^52 is an integer already; a zero has a's sign
+    bool frndint()
+    {
+        const int v = read(0), nr = v < 0 ? -1 : m.alloc();
+        if (nr < 0) return false;
+        const u32 a = (u32)v, n = (u32)nr;
+        const Iv ia = iv(v);
+        if (rc) {
+            ppc_fmrx(n, a, 0);
+            if (ia.q < 0) {
+                li32(R11, (uint32_t)(uintptr_t)g_rnd_k);
+                ppc_lfd(10, R11, 0);
+                ppc_fabsx(9, a, 0);
+                ppc_fcmpu(1, 9, 10);
+                uint32_t *big = bc_fwd(BO_FALSE, 4 * 1 + CR_LT);
+                ppc_fnegx(0, 10, 0);
+                ppc_fselx(10, a, 0, 10, 0);  // a >= 0 ? 2^52 : -2^52
+                ppc_faddx(n, a, 10, 0);
+                ppc_fsubx(n, n, 10, 0);
+                ppc_lhz(R8, RCPU, OFF_FCW);
+                ppc_andi(R8, R8, 0xC00);
+                ppc_cmpi(1, R8, 0, 0);
+                uint32_t *nearest = bc_fwd(BO_TRUE, 4 * 1 + CR_EQ);
+                ppc_lfd(10, R11, 8);
+                ppc_cmpi(1, R8, 0x800, 0);
+                uint32_t *down = bc_fwd(BO_TRUE, 4 * 1 + CR_LT);
+                uint32_t *up = bc_fwd(BO_TRUE, 4 * 1 + CR_EQ);
+                ppc_fcmpu(1, a, 16);  // toward zero: up for a negative value
+                uint32_t *up2 = bc_fwd(BO_TRUE, 4 * 1 + CR_LT);
+                bind(down);
+                ppc_fcmpu(1, n, a);
+                uint32_t *ok1 = bc_fwd(BO_FALSE, 4 * 1 + CR_GT);
+                ppc_fsubx(n, n, 10, 0);
+                uint32_t *ok2 = b_fwd();
+                bind(up), bind(up2);
+                ppc_fcmpu(1, n, a);
+                uint32_t *ok3 = bc_fwd(BO_FALSE, 4 * 1 + CR_LT);
+                ppc_faddx(n, n, 10, 0);
+                bind(nearest), bind(ok1), bind(ok2), bind(ok3);
+                ppc_fcmpu(1, n, 16);
+                uint32_t *nz = bc_fwd(BO_FALSE, 4 * 1 + CR_EQ);
+                ppc_fmulx(n, a, 16, 0);
+                bind(nz);
+                bind(big);
+            }
+            ppc_fsubx(m.ferr(), a, n, 0);  // its sign and whether it is zero count (C1, PE)
+            pe_add(std::min((int)ia.q, 0));
+        }
+        set_iv(nr, {0, std::max((int)ia.hi, 0) + 1, 0});
+        write(0, nr);
+        m.c1v = (uint8_t)nr, lean_c1 = true;
+        m.c1_pair = true;
         return true;
     }
     // fsqrt (B4): x87_fast's sqrt_exact inline (frsqrte, 5 Newton steps, the best of s and its neighbours)
@@ -719,7 +807,8 @@ int Compiler::x87_run_step(const Item &it, X87Model &m, X87RunCold *rc, size_t i
     // RC / PC independent forms (exact loads, double stores of run values, moves, sign, compares, fnstsw): a run of only
     // these enters with any rounding control and precision (MSVC floor / ceil switch RC around them)
     if (kind == XR_ST32 || kind == XR_AR32 || kind == XR_AR64 || kind == XR_ARREG || kind == XR_FILD64 || kind == XR_FIST16 ||
-        kind == XR_FIST32 || kind == XR_FIST64 || kind == XR_DIV32 || kind == XR_DIV64 || kind == XR_DIVREG || kind == XR_SQRT)
+        kind == XR_FIST32 || kind == XR_FIST64 || kind == XR_DIV32 || kind == XR_DIV64 || kind == XR_DIVREG || kind == XR_SQRT ||
+        kind == XR_IAR32 || kind == XR_IAR16 || kind == XR_IDIV32 || kind == XR_IDIV16)
         m.rc_dep = true;
     const size_t bi = rc ? rc->bails.size() : 0;
     if (rc) rc->bails.push_back({m, idx, {}});
@@ -727,7 +816,7 @@ int Compiler::x87_run_step(const Item &it, X87Model &m, X87RunCold *rc, size_t i
     bool ok = false;
     switch (kind) {
     case XR_LD32: case XR_LD64: ok = s.fld_mem(); break;
-    case XR_AR32: case XR_AR64: ok = s.fop_mem(); break;
+    case XR_AR32: case XR_AR64: case XR_IAR32: case XR_IAR16: ok = s.fop_mem(); break;
     case XR_ARREG: ok = s.fop_reg(); break;
     case XR_FLDREG: ok = s.fld_reg(); break;
     case XR_FXCH: ok = s.fxch(); break;
@@ -735,12 +824,13 @@ int Compiler::x87_run_step(const Item &it, X87Model &m, X87RunCold *rc, size_t i
     case XR_CHS: case XR_ABS: ok = s.fchs_fabs(); break;
     case XR_ST32: ok = s.fst_m32(); break;
     case XR_ST64: ok = s.fst_m64(); break;
-    case XR_COMM32: case XR_COMM64: case XR_COMREG: ok = s.fcom(); break;
+    case XR_COMM32: case XR_COMM64: case XR_COMREG: case XR_ICOM32: case XR_ICOM16: ok = s.fcom(); break;
     case XR_FNSTSW: s.fnstsw_ax(); return 1;  // a control instruction: the last-instruction pointers stay
     case XR_FILD16: case XR_FILD32: case XR_FILD64: ok = s.fild(); break;
     case XR_FIST16: case XR_FIST32: case XR_FIST64: ok = s.fist(); break;
-    case XR_DIV32: case XR_DIV64: case XR_DIVREG: ok = s.fdiv(); break;
+    case XR_DIV32: case XR_DIV64: case XR_DIVREG: case XR_IDIV32: case XR_IDIV16: ok = s.fdiv(); break;
     case XR_SQRT: ok = s.fsqrt(); break;
+    case XR_RNDINT: ok = s.frndint(); break;
     default: break;
     }
     if (!ok) return 0;

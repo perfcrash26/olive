@@ -89,6 +89,7 @@ void Compiler::x87_run_enter_inline(const X87Model &m, std::vector<uint32_t *> &
 }
 
 uint32_t g_x87ch[16];
+uint32_t g_fu_x87[4];
 void x87ch_break(int kind)
 {
     if (g_x87ch[0]) g_x87ch[0] = 0, g_x87ch[3 + kind]++;
@@ -257,6 +258,7 @@ void Compiler::x87_run_commit_inline(const X87Model &m)
 void Compiler::x87_run_commit(const X87Model &m, bool bail)
 {
     if (!m.any) return;  // nothing ran yet (a run can open with FNSTSW AX): the guest FPU is unchanged
+    PurpScope ps(P_COMMIT_FPU);
     uint32_t desc = (m.vt << 16) | (m.c1_pair ? 1u << 19 : 0) | (bail ? 1u << 20 : 0) | (m.cc_set ? 1u << 21 : 0);
     for (unsigned r = 0; r < 8; r++) {
         if (m.state[r] == 1 || m.state[r] == 3) ppc_stfd(m.fpr[r], RCTX, CTX_X87 + 8 * (3 + r));
