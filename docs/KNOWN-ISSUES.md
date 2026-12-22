@@ -35,11 +35,21 @@
   another 0.5 s per load and 1.6 s per boot (kit mvc2ld1, deterministic) but changes guest timing.
 - **Save states made before 731b543** (e.g. save-3826 / save-4566) hold MvC2's failed DirectMusic init: no sound
   effects after loading them. Boot fresh for effects.
-- **Sound effects slow MvC2 fights (Exp5.1):** with effects playing, live fights run slower and the sound has
-  gaps ([BENCHES](BENCHES.md), 2026-12-10). Cause not measured yet.
+- **Sound effects slowed MvC2 fights (fixed in Exp6):** the system audio's interrupt thread shared the emulator's core;
+  AX now runs on core 2 (fights with effects 97%).
 - **Halo below full speed:** the stretcher plays its audio at 50..70 % tempo (same pitch); fast dialogue is hard
   to follow until Halo runs faster.
 - **Peaks at 32767** in Halo's intro windows: clipping in the game's mix or in the summed sources, not checked.
+
+## Games first tried in Exp6 (player, 2026-12-22)
+None of these were tested before Exp6; each needs a diag run or a frame capture before a fix.
+- **PGR:** after its boot video the next screens load slowly, with a lot of flashing; the sound stutters in step with
+  the picture (likely the emulator falling behind real time; not measured).
+- **KOTOR:** the intro is slow; after the LucasArts logo the screen stays black (a slow WMV2 video, slow loading or a
+  hang: not known).
+- **Dead or Alive 3:** the scrolling title screen keeps running but no button reaches the game (+ and - included),
+  while Halo and MvC2 take input: likely how DOA3 detects the controller.
+- **Halo:** besides the half-screen fills (Rendering), the slow scene after the Cortana scene stays at ~9 fps.
 
 ## Rendering
 - **Video overlay (PVIDEO):** composited by the host screenshots (`Machine::overlay_pixel`) and the GX2 present
@@ -52,6 +62,15 @@
   error. Needs a page-granular virtual-to-physical mapping for NtAllocateVirtualMemory.
 - **Palette memo (gx2_draw.cpp slow path):** the per-stage memo is refreshed without `memo.pal`, so a later draw
   can reuse a copy decoded with another palette. One-line fix (`memo.pal = palkey`), may change hashes.
+- **Black polygons (Exp6, open):** for 1-2 frames black polygons cover the left of the screen early in PGR's boot
+  video (seen as the car turns), the same with and without the native Bink decoder: not the decoder.
+  Not captured yet (FrameShot on the PC first). Likely related (user, 12-22): in Halo the right half of the screen
+  turns pink / purple in the Cortana scene and white at the scene where the Master Chief wakes, each with text
+  below it: a half-screen fill tied to the text overlay, or a full-screen pass with a wrong viewport / scissor.
+- **Native Bink is not always hash-exact:** with `binknative` PGR's boot video hashes differently at vblank 600 (Halo's
+  attract video gives the same hashes), so it stays off by default and off in gate runs.
+- **HL2's XMV loader:** about 4% of real time. Core 1 is full but translated game code is only 11-20% of it; removing
+  43% of the guest instructions (a JCALG1 unpacker native, not in Exp6 yet) saved only 2.8%. Cause open.
 - Halo's opening cutscene in Cemu shows a diagonal light wedge over the stars. Not checked on the console.
 
 ## Tests and tools

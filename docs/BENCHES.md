@@ -2,6 +2,17 @@
 
 Measured on a Wii U from save states. 100% = full speed. Runs repeat within half a point.
 
+## Exp6
+
+| Game | Speed | Scene | Notes |
+|---|---|---|---|
+| Marvel vs. Capcom 2 | 97% | fight with sound effects playing, buttons mashed | 99% with no input. The Exp5.1 fix (sound effects slowed fights to ~83%) is in Exp6: the system audio (AX) runs on core 2 |
+| Halo | 86% | the first level's ship interior | Exp5's runs on the same save gave identical frames |
+
+Videos: Bink with the native decoder (markers `binknative binkwait`, off by default; a game folder's `markers.txt`
+turns them on in the player) plays Halo's attract video at 29.2 fps (7.7 without) and PGR's boot video at 29.9 fps
+(3.3 without). HL2's XMV loader runs at about 4% of real time.
+
 ## Exp5
 
 | Game | Speed | Scene | Notes |
@@ -11,7 +22,7 @@ Measured on a Wii U from save states. 100% = full speed. Runs repeat within half
 
 ## Over the Exps
 
-MvC2 Exp1 to Exp4 were measured in a fight with no input, Exp5 with buttons mashed. Halo Exp1 was measured on a
+MvC2 Exp1 to Exp4 were measured in a fight with no input, Exp5 with buttons mashed, Exp6 with buttons mashed and sound effects playing. Halo Exp1 was measured on a
 longer route through the level.
 
 | Exp | MvC2 | Halo |
@@ -21,6 +32,7 @@ longer route through the level.
 | Exp3 | 80% | 61% |
 | Exp4 | 94% | 71% |
 | Exp5 | 96% | 72% |
+| Exp6 | 97% | 86% |
 
 ## Routines and x87 operations (kit rt1, 2026-12-16)
 
