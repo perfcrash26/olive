@@ -208,7 +208,7 @@ size_t jcalg_native_descs(const JcalgBuild &b, BinkRead rd, void *ctx, jit::Nati
     const uint8_t *p = rd(ctx, b.fn, JCALG_LEN);
     if (!p) return 0;
     g_tree[0][0] = b.fn, g_tree[0][1] = b.fn + JCALG_LEN, g_tree[0][2] = fnv1a(p, JCALG_LEN);
-    out[0] = NativeDesc{"jcalg_loop", "jcalg", b.fn + JCALG_HEAD, {}, native_jcalg_loop, NATIVE_DEFAULT_OFF};
+    out[0] = NativeDesc{"jcalg_loop", "jcalg", b.fn + JCALG_HEAD, {}, native_jcalg_loop, NATIVE_DEFAULT_OFF | NATIVE_JUMP_TARGET};
     memcpy(out[0].sig, p + JCALG_HEAD, 16);
     out[0].tree = &g_tree[0], out[0].tree_n = 1;
     return 1;

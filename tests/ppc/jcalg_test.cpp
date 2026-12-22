@@ -341,6 +341,61 @@ static void real_blocks(const std::string &games)
     snprintf(w, sizeof w, "%d real JC blocks, whole calls: same output, end state and count (%llu instructions, %.1f %% in the native)", n,
              (unsigned long long)all, all ? 100.0 * natv / all : 0.0);
     check(!bad, w, bad ? " -- first: " + first : "");
+
+    // the same blocks through the JIT with the native on (jmps into the loop head must reach it, not a superblock):
+    // the same output and count as the interpreter, and the native runs most tokens
+    if (!J) return;
+    bad = 0, first.clear();
+    uint64_t tok_slices = 0, tok_jit = 0;
+    for (size_t k = 0; k < at.size() && k < 4; k++) {
+        const size_t len = std::min<size_t>(f.size() - at[k], 0x40000);
+        auto setup = [&]() {
+            memset(ram + SRC, 0, 0x80000), memcpy(ram + SRC, &f[at[k]], len);
+            memset(ram + DST, 0xcc, 0x80000);
+            ram[RET] = 0x0F, ram[RET + 1] = 0x0B;  // ud2: the JIT stops there
+            Cpu c{};
+            c.reset();
+            c.mem = &mm;
+            c.r[ESP] = SP, c.eip = g_head - hle::JCALG_HEAD, c.eflags = 2;
+            st32(ram + SP, RET), st32(ram + SP + 4, SRC), st32(ram + SP + 8, DST);
+            return c;
+        };
+        Cpu ci = setup();
+        uint64_t si = 0;
+        while (ci.fault == Fault::None && ci.eip != RET && si < 100000000) step(ci), si++;
+        const std::vector<uint8_t> out_i(ram + DST, ram + DST + 0x80000);
+        uint64_t t0 = 0;
+        for (unsigned p = 0; p < hle::JC_PATHS; p++) t0 += hle::jcalg_paths()[p];
+        {  // the token count when every pass enters the native (slices as above)
+            Cpu cs = setup();
+            uint32_t slice = 20000;
+            for (uint64_t q = 0; cs.fault == Fault::None && cs.eip != RET && q < 100000000;) {
+                if (!slice) slice = 20000;
+                if (cs.eip == g_head)
+                    if (const uint32_t r = hle::native_jcalg_loop(cs, slice)) { q += r, slice -= r, jit::materialize(cs); continue; }
+                step(cs), q++, slice--;
+            }
+        }
+        uint64_t t1 = 0;
+        for (unsigned p = 0; p < hle::JC_PATHS; p++) t1 += hle::jcalg_paths()[p];
+        Cpu cj = setup();
+        uint64_t sj = 0;
+        while (cj.fault == Fault::None && cj.eip != RET && sj < 100000000) sj += J->run(cj, 20000);
+        uint64_t t2 = 0;
+        for (unsigned p = 0; p < hle::JC_PATHS; p++) t2 += hle::jcalg_paths()[p];
+        tok_slices += t1 - t0, tok_jit += t2 - t1;
+        jit::materialize(cj);
+        std::string d;
+        if (cj.eip != RET) d += " did not return";
+        if (memcmp(out_i.data(), ram + DST, 0x80000)) d += " output";
+        if (sj != si + 1) d += " instructions " + std::to_string(sj) + " / " + std::to_string(si);  // + the ud2 at the return address
+        for (int r = 0; r < 8; r++)
+            if (r != ESP && cj.r[r] != ci.r[r]) d += " reg" + std::to_string(r);
+        if (!d.empty() && !bad++) first = "block " + std::to_string(k) + ":" + d;
+    }
+    snprintf(w, sizeof w, "JIT with the native on, 4 blocks: same output, registers and count; tokens in the native %llu of %llu", (unsigned long long)tok_jit,
+             (unsigned long long)tok_slices);
+    check(!bad && tok_jit * 10 >= tok_slices * 9, w, bad ? " -- first: " + first : "");
 }
 
 static void one(const char *xbe, const std::string &dir, uint32_t want, bool deep)
@@ -377,7 +432,7 @@ static void one(const char *xbe, const std::string &dir, uint32_t want, bool dee
     jit::NativeDesc d[1];
     const size_t n = hle::jcalg_native_descs(b, rd, nullptr, d);
     g_head = b.fn + hle::JCALG_HEAD;
-    check(n == 1 && d[0].eip == g_head && d[0].fn == hle::native_jcalg_loop && !strcmp(d[0].group, "jcalg") && d[0].flags == jit::NATIVE_DEFAULT_OFF &&
+    check(n == 1 && d[0].eip == g_head && d[0].fn == hle::native_jcalg_loop && !strcmp(d[0].group, "jcalg") && d[0].flags == (jit::NATIVE_DEFAULT_OFF | jit::NATIVE_JUMP_TARGET) &&
               !memcmp(d[0].sig, ram + g_head, 16) && d[0].tree_n == 1 && d[0].tree[0][0] == b.fn && d[0].tree[0][1] == b.fn + hle::JCALG_LEN,
           "descriptor: jcalg, off by default, exact, at the loop head, call tree = the routine");
     if (!deep) return;
