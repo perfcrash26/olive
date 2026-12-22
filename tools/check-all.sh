@@ -154,6 +154,10 @@ out=$(tests/ppc/run.sh ibr "$G" 2>&1 | grep -E "^IBR: ")  # D2 step 0: the windo
 check "ppc ibr" "$out" "^IBR: PASS"
 out=$(tests/ppc/run.sh fbforms 2>&1 | grep -E "^FBFORMS: ")  # item 5: the fallback forms in both tiers, inline baseline locked
 check "ppc fbforms" "$out" "^FBFORMS: PASS"
+out=$(tests/ppc/run.sh jcalg "$G" 2>&1 | grep -E "^JCALG: ")  # the JCALG1 loop native vs interpreter, through the JIT
+check "ppc jcalg" "$out" "^JCALG: PASS"
+out=$(tests/ppc/run.sh xmvchk "$G" 2>&1 | grep -E "^XMVCHK: ")  # the X2a frame decode detector and compare
+check "ppc xmvchk" "$out" "^XMVCHK: PASS"
 out=$(tests/ppc/run.sh gates -e jit 2>&1 | grep -E "SUITE")
 check "ppc gates" "$out" "SUITE 35/35 passed"
 # the gate programs on tier 2: entries hot after 2 runs, so nearly every function goes through the IR (~1,700 units);
