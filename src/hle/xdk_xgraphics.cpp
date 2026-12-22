@@ -16,11 +16,11 @@ using namespace x86::jit;
 // texture watch) is written and reported, as the compiled store path does (Jit::invalidate).
 // 0x2b1ec6: 4 rows of 16 bytes per iteration from a swizzled source (esi + (ebx | ecx)), pshufw $0xd8 + punpck[lh]dq;
 // inner: ebx -= [ebp-0xc], ebx &= [ebp-4]; outer: ecx -= [ebp-8], edi += 3 edx, ecx &= [ebp+0x14]. Exit 0x2b1f63 (emms)
+const uint32_t g_xgloop_dq_tree[1][3] = {{0x2b1ec6, 0x2b1f63, 0xe73b200cu}};
 uint32_t native_xgloop_dq(Cpu &c, uint32_t budget)
 {
     constexpr uint32_t INNER = 36, OUTER = 5, HEAD = 0x2b1ec6, EXIT = 0x2b1f63;
     Memory &m = *c.mem;
-    if (!loop_bytes_ok(m, HEAD, EXIT - HEAD, 0xe73b200cu)) return 0;
     const uint32_t ebp = c.r[EBP];
     const uint8_t *F = m.translate(ebp - 0xc, 0x24);  // [ebp-0xc, ebp+0x18)
     if (!F) return 0;
@@ -82,11 +82,11 @@ uint32_t native_xgloop_dq(Cpu &c, uint32_t budget)
 // punpck[lh]wd; esi += 8; inner: ebx -= [ebp+0x6c], ebx &= [ebp+0x38], --[ebp-4]; outer: [ebp-4] = [ebp+0x60],
 // ebx = [ebp+0x64], esi = [ebp+0x7c] += [ebp-0x10] * 8, eax = [ebp-0x10], ecx = (ecx - [ebp+0x74]) & [ebp+0x3c],
 // --[ebp+0]. Exit 0x2b3117 (emms) when [ebp+0] reaches 0
+const uint32_t g_xgloop_wd_tree[1][3] = {{0x2b304a, 0x2b3117, 0xf33504a8u}};
 uint32_t native_xgloop_wd(Cpu &c, uint32_t budget)
 {
     constexpr uint32_t INNER = 70, OUTER = 11, HEAD = 0x2b304a, EXIT = 0x2b3117;
     Memory &m = *c.mem;
-    if (!loop_bytes_ok(m, HEAD, EXIT - HEAD, 0xf33504a8u)) return 0;
     const uint32_t ebp = c.r[EBP];
     uint8_t *F = m.translate(ebp - 0x10, 0x90);  // [ebp-0x10, ebp+0x80): counters, reloads, the row base
     if (!F || store_kind(m, F, 0x90) == 1) return 0;

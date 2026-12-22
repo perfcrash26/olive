@@ -201,10 +201,23 @@ Tables g_tab;
 bool g_tab_ok = false;  // (g_mx) the tables were captured: the thread converts ahead
 std::string g_pending;  // (g_mx) the host path of the last BinkOpen not yet bound to an HBINK
 bool g_opened = false;  // (g_mx) a BinkOpen since the last bind ("" path: not a file olive can open)
-// check mode: the native conversion of the previous copy, compared with the guest's pixels at the next copy
+// check mode: the native conversion of the frame the guest is converting (h_copy), compared with the guest's pixels
+// when its converter returns (h_copied; the next copy may be a partial one, through another converter)
 std::vector<uint8_t> g_chk_rgb;
-uint32_t g_chk_frame = 0, g_chk_pitch = 0, g_chk_w = 0, g_chk_h = 0;
+uint32_t g_chk_frame = 0, g_chk_pitch = 0, g_chk_w = 0, g_chk_h = 0, g_chk_bad_planes = 0;
 const uint8_t *g_chk_dst = nullptr;
+uint32_t g_chk_yb = 0, g_chk_uv = 0, g_chk_vu = 0;
+// Config::show: the copy in progress (h_copy), hashed when it is done (native) or when the guest's converter returns
+struct ShowCopy { const uint8_t *dst = nullptr; uint32_t frame = 0, pitch = 0, w = 0, h = 0; bool pending = false; };
+ShowCopy g_show;
+uint32_t g_shown_lines = 0;
+uint32_t pixel_fnv(const uint8_t *d, uint32_t pitch, uint32_t w, uint32_t h)
+{
+    uint32_t x = 2166136261u;
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t i = 0; i < w * 4; i++) x = (x ^ d[(size_t)y * pitch + i]) * 16777619u;
+    return x;
+}
 
 bool read_at(int fd, uint64_t pos, void *b, size_t n)
 {
@@ -262,7 +275,8 @@ void convert_frame(const AVFrame *f, const Tables &t, uint8_t *dst, uint32_t pit
     c.rows(f->data[0], f->linesize[0], f->data[1], f->linesize[1], f->data[2], f->linesize[2], dst, pitch, w, 0, h);
 }
 
-// the decoder thread: frames in order, up to RING ahead of the guest (unlimited while catching up)
+// the decoder thread: frames in order, never more than RING - 1 ahead of the guest's frame, also while catching up
+// (a decoder far ahead of a slow guest overwrote the ring: the guest's next frame meant a restart from the keyframe)
 void decode_loop(Video &v)
 {
     std::vector<uint8_t> buf;
@@ -276,7 +290,7 @@ void decode_loop(Video &v)
         {
             std::unique_lock<std::mutex> lk(g_mx);
             g_cv_dec.wait(lk, [&] {
-                return v.stop || v.restart || (v.next <= v.frames && (!v.synced || v.next < (v.want ? v.want : 1) + RING));
+                return v.stop || v.restart || (v.next <= v.frames && v.next < (v.want ? v.want : 1) + RING);
             });
             if (v.stop) break;
             if (v.restart) {
@@ -453,18 +467,11 @@ bool h_expand(uint32_t hb, uint32_t frame, uint32_t w, uint32_t h)
     return native;
 }
 
-// check mode: the guest's planes against the decoder's, the guest's previous pixels against the native conversion
+// check mode: the guest's planes against the decoder's (now), its pixels against the native conversion (h_copied, when
+// the guest's converter has run)
 void check(Video &v, const Slot &s, uint32_t frame, uint8_t *dst, uint32_t pitch, uint32_t w, uint32_t h, const Tables &t,
            const uint8_t *gy)
 {
-    uint32_t rgb_bad = 0, rgb_first = ~0u;
-    const bool rgb_cmp = g_chk_frame && g_chk_dst == dst && g_chk_pitch == pitch && g_chk_w == w && g_chk_h == h;
-    if (rgb_cmp)
-        for (uint32_t y = 0; y < h; y++)
-            for (uint32_t x = 0; x < w; x++)
-                if (memcmp(dst + (size_t)y * pitch + 4 * x, &g_chk_rgb[((size_t)y * w + x) * 4], 4)) {
-                    if (!rgb_bad++) rgb_first = y << 16 | x;
-                }
     uint32_t yb = 0, uv = 0, vu = 0;
     if (gy) {
         const AVFrame *f = s.f;
@@ -477,15 +484,36 @@ void check(Video &v, const Slot &s, uint32_t frame, uint8_t *dst, uint32_t pitch
             vu += memcmp(a, vv, w / 2) != 0 || memcmp(b, u, w / 2) != 0;
         }
     }
-    const bool bad = (gy && (yb || (uv && vu))) || rgb_bad;
-    g_st.check_frames++, g_st.check_bad += bad;
-    if (g_st.check_frames <= 20 || bad || g_st.check_frames % 30 == 0)
-        line("BINKCHECK frame %u: Y rows differ %u, chroma rows differ %u (U, V order) / %u (V, U) | frame %u pixels differ %u%s (first x %u y %u)",
-             frame, yb, uv, vu, g_chk_frame, rgb_bad, rgb_cmp ? "" : " (not compared)", rgb_first & 0xFFFF, rgb_first >> 16);
+    g_chk_bad_planes = gy && (yb || (uv && vu));
+    g_chk_yb = yb, g_chk_uv = uv, g_chk_vu = vu;
     g_chk_rgb.resize((size_t)w * h * 4);
     convert_frame(s.f, t, g_chk_rgb.data(), w * 4, w, h);
     g_chk_frame = frame, g_chk_dst = dst, g_chk_pitch = pitch, g_chk_w = w, g_chk_h = h;
     (void)v;
+}
+// the guest's converter returned: its pixels against the native conversion of the same frame
+void h_copied()
+{
+    std::unique_lock<std::mutex> lk(g_mx);
+    if (g_cfg.show && g_show.pending) {  // the guest converted this copy
+        g_show.pending = false;
+        if (g_shown_lines++ < g_cfg.show)
+            line("BINKSHOW frame %u guest %08x", g_show.frame, pixel_fnv(g_show.dst, g_show.pitch, g_show.w, g_show.h));
+    }
+    if (!g_cfg.check || !g_chk_frame) return;
+    const uint32_t w = g_chk_w, h = g_chk_h, pitch = g_chk_pitch;
+    uint32_t rgb_bad = 0, rgb_first = ~0u;
+    for (uint32_t y = 0; y < h; y++)
+        for (uint32_t x = 0; x < w; x++)
+            if (memcmp(g_chk_dst + (size_t)y * pitch + 4 * x, &g_chk_rgb[((size_t)y * w + x) * 4], 4)) {
+                if (!rgb_bad++) rgb_first = y << 16 | x;
+            }
+    const bool bad = g_chk_bad_planes || rgb_bad;
+    g_st.check_frames++, g_st.check_bad += bad;
+    if (g_st.check_frames <= 20 || bad || g_st.check_frames % 30 == 0)
+        line("BINKCHECK frame %u: Y rows differ %u, chroma rows differ %u (U, V order) / %u (V, U) | pixels differ %u (first x %u y %u)",
+             g_chk_frame, g_chk_yb, g_chk_uv, g_chk_vu, rgb_bad, rgb_first & 0xFFFF, rgb_first >> 16);
+    g_chk_frame = 0;
 }
 
 // binkdump: a copied frame as a PPM file (debug; slow, on the emulator thread)
@@ -510,6 +538,7 @@ bool h_copy(uint32_t hb, uint32_t frame, uint8_t *dst, uint32_t pitch, uint32_t 
 {
     std::unique_lock<std::mutex> lk(g_mx);
     Video *v = g_v.get();
+    if (g_cfg.show) g_show = {dst, frame, pitch, w, h, true};  // the guest's converter, unless this copy is taken
     if (!v || v->hbink != hb || v->failed || !v->synced || w != v->w || h != v->h || frame != v->want) return false;
     if (!g_tab_ok || memcmp(&g_tab, &t, sizeof t)) {
         if (g_tab_ok) line("BINK the guest's YUV tables changed");
@@ -517,7 +546,9 @@ bool h_copy(uint32_t hb, uint32_t frame, uint8_t *dst, uint32_t pitch, uint32_t 
         for (auto &s : v->slot) s.rgb_ok = false;
     }
     Slot &s = v->slot[frame % RING];
-    auto ready = [&] { return s.frame == (int)frame || v->failed || v->stop || v->next > frame; };
+    // a restart still pending: next is the old decode position, the frame is not decoded yet (a copy refused here showed
+    // the guest's planes, which nothing decoded: black frames at a mid-video join or a loop, 12-21)
+    auto ready = [&] { return s.frame == (int)frame || v->failed || v->stop || (v->next > frame && !v->restart); };
     if (!ready()) {
         const uint64_t t0 = now_us();
         g_st.waits++;
@@ -541,6 +572,11 @@ bool h_copy(uint32_t hb, uint32_t frame, uint8_t *dst, uint32_t pitch, uint32_t 
     }
     g_st.copy_us += now_us() - t0;
     g_st.shown++;
+    if (g_cfg.show && g_show.pending) {
+        g_show.pending = false;
+        if (g_shown_lines++ < g_cfg.show) line("BINKSHOW frame %u native %08x", frame, pixel_fnv(dst, pitch, w, h));
+    }
+    for (int b = 0; b < 4; b++) g_st.shown_seq = (g_st.shown_seq ^ (uint8_t)(frame >> (8 * b))) * 16777619u;
     if (!g_cfg.dump.empty() && std::find(g_cfg.dump.begin(), g_cfg.dump.end(), frame) != g_cfg.dump.end()) dump_ppm(frame, dst, pitch, w, h);
     return true;
 }
@@ -567,6 +603,11 @@ void av_log_cb(void *, int level, const char *fmt, va_list ap)
     while (n && b[n - 1] == '\n') b[--n] = 0;
     line("BINK ffmpeg: %s", b);
 }
+void shutdown_video()
+{
+    std::unique_lock<std::mutex> lk(g_mx);
+    stop_video(lk);
+}
 #else   // no FFmpeg: the guest decodes
 bool h_expand(uint32_t, uint32_t, uint32_t, uint32_t)
 {
@@ -577,8 +618,10 @@ bool h_expand(uint32_t, uint32_t, uint32_t, uint32_t)
 bool h_copy(uint32_t, uint32_t, uint8_t *, uint32_t, uint32_t, uint32_t, const Tables &, const uint8_t *) { return false; }
 void h_close(uint32_t) {}
 void h_open(const char *) {}
+void h_copied() {}
+void shutdown_video() {}
 #endif
-const Hooks g_hooks = {h_expand, h_copy, h_close, h_open};
+const Hooks g_hooks = {h_expand, h_copy, h_close, h_open, h_copied};
 }  // namespace
 
 #ifdef OLIVE_FFMPEG
@@ -603,6 +646,7 @@ void stats(Stats &s)
 }
 #endif
 const Hooks &hooks() { return g_hooks; }
+void shutdown() { shutdown_video(); }
 bool next_line(std::string &l)
 {
     std::lock_guard<std::mutex> lk(g_log_mx);

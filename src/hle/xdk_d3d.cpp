@@ -11,13 +11,15 @@ namespace hle {
 using namespace x86::jit;
 
 // D3DX-style 4x4 multiply, stdcall (pOut, pM1, pM2), SSE (XDK 5028): row i = ((a0 B0 + a1 B1) + a2 B2) + a3 B3
-__attribute__((optimize("fp-contract=off"))) uint32_t native_matmul4(Cpu &c, uint32_t budget)
+// second: D3D's own copy, which leaves eax = pM1 and takes 68 instructions
+__attribute__((optimize("fp-contract=off"), always_inline)) static inline uint32_t matmul4(Cpu &c, uint32_t budget, bool second)
 {
-    (void)budget;
+    (void)budget, (void)second;
 #if !(defined(__powerpc__) || defined(__PPC__))
     (void)c;
     return 0;  // host builds (PC gates): the inexact flag needs the PowerPC FPSCR; the guest's own code runs
 #else
+    if (budget < (second ? 68u : 69u)) return 0;  // charged exactly (below): the slice must hold the whole routine
     if ((c.mxcsr & 0xFFC0) != 0x1F80) return 0;  // control bits as the default (round to nearest, masked, no FTZ / DAZ)
     Memory &m = *c.mem;
     const uint32_t sp = c.r[ESP];
@@ -68,12 +70,15 @@ __attribute__((optimize("fp-contract=off"))) uint32_t native_matmul4(Cpu &c, uin
     }
     c.approx_xmm &= ~0x00FFFFFFu;  // xmm0..5 exact
     if (inexact) c.mxcsr |= 0x20;  // PE
-    c.r[ECX] = po, c.r[EAX] = po;
+    c.r[ECX] = po, c.r[EAX] = second ? pa : po;
     c.r[ESP] = sp + 16;
     c.eip = ret;
-    return N_AS_BLOCK;
+    return second ? 68 : 69;  // the routine's instructions (straight line, ret 12 included): emulated time as the interpreter's
 #endif
 }
+
+__attribute__((optimize("fp-contract=off"))) uint32_t native_matmul4(Cpu &c, uint32_t budget) { return matmul4(c, budget, false); }
+__attribute__((optimize("fp-contract=off"))) uint32_t native_matmul4b(Cpu &c, uint32_t budget) { return matmul4(c, budget, true); }
 
 // D3D SetVertexShaderConstant4 (XDK 5028; fastcall ecx = first register, edx = 4 vec4): CONSTANT_LOAD
 // and a 16-word TRANSFORM_CONSTANT method into the push buffer, the vec4s into the device's shadow table, through
@@ -136,11 +141,11 @@ uint32_t native_transpose4(Cpu &c, uint32_t budget)
 // destination do not overlap (else pass by pass, each pass loads all 64 bytes before storing, as the guest); stops
 // at a pass boundary (state as at the head) on the budget or a failed check. Exit 0x184471: mm0-7 = the last 64
 // bytes, esi / edi advanced, ecx = 0, the flags of the last dec (CF from the add edi before it)
+const uint32_t g_xgcopy64_tree[1][3] = {{0x184420, 0x184471, 0x60d6637bu}};
 uint32_t native_xgcopy64(Cpu &c, uint32_t budget)
 {
     constexpr uint32_t PASS = 24, HEAD = 0x184420, EXIT = 0x184471;
     Memory &m = *c.mem;
-    if (!loop_bytes_ok(m, HEAD, EXIT - HEAD, 0x60d6637bu)) return 0;
     uint32_t esi = c.r[ESI], edi = c.r[EDI], ecx = c.r[ECX];
     if (!ecx) return 0;  // a zero count would wrap (the guest's dec makes it 0xFFFFFFFF): leave it to the guest
     uint32_t n = std::min<uint32_t>(ecx, budget / PASS);
