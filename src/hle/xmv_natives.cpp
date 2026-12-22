@@ -411,7 +411,7 @@ uint32_t native_xmv_decode(Cpu &c, uint32_t budget)
     f.ctx = ld32(S + 4);
     const uint8_t *C = m.translate(f.ctx, 0x108);
     if (!C) return 0;
-    const uint32_t data = ld32(C + 8);
+    const uint32_t data = ld32(C + XMV_CTX_DATA);
     const uint8_t *H = m.translate(data - 4, 4);
     f.size = ld32(Z);
     if (!H || f.size != (ld32(H) & 0x1ffff) * 4 + 4 || !(f.data = m.translate(data, f.size))) return 0;
@@ -428,10 +428,12 @@ uint32_t native_xmv_decode(Cpu &c, uint32_t budget)
         f.plane[p] = m.translate(a, f.plane_len[p]);
         f.ref[p] = m.translate(r, f.plane_len[p]);
         if (!f.plane[p] || !f.ref[p] || (kind[p] = store_kind(m, f.plane[p], f.plane_len[p])) == 1) return 0;
-        if (overlaps(a, f.plane_len[p], sp - 0x10000, 0x10008) || overlaps(a, f.plane_len[p], f.ctx, XMV_CTX_PRIVATE[4][1])) return 0;
+        if (overlaps(a, f.plane_len[p], sp - 0x10000, 0x10008) || overlaps(a, f.plane_len[p], f.ctx, XMV_CTX_PRIVATE_END)) return 0;
         for (int q = 0; q < p; q++)
             if (overlaps(a, f.plane_len[p], ld32(C + XMV_CTX_BACK + 4 * q), f.plane_len[q])) return 0;
     }
+    const int ckind = store_kind(m, C + XMV_CTX_DATA, 4);
+    if (ckind == 1) return 0;
     uint32_t charge = 0;
     const int r = g_decode_hook(c, f, budget, charge);
     if (!r || !charge || charge > budget) return 0;
@@ -440,6 +442,8 @@ uint32_t native_xmv_decode(Cpu &c, uint32_t budget)
         return charge;
     }
     for (int p = 0; p < 3; p++) stored(m, f.plane[p], f.plane_len[p], kind[p]);
+    st32((uint8_t *)C + XMV_CTX_DATA, data + f.size);  // the bit reader's position, as the decode leaves it
+    stored(m, C + XMV_CTX_DATA, 4, ckind);
     c.r[EAX] = 0, c.r[ECX] = 0, c.r[EDX] = 0;  // dead at the return (xmv_natives.h)
     c.r[ESP] = sp + 8;
     c.eip = s.ret;

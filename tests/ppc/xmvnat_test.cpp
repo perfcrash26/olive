@@ -121,8 +121,8 @@ static void native_tests()
         for (uint32_t i = 0; i < (p ? W * H / 4 : W * H); i++) planes &= ram[YB + 0x10000 * p + i] == 0x40 + p;
     check(r == 1234 && g_calls == 1 && c.r[ESP] == SP + 8 && c.eip == g_ret && c.r[EBX] == c0.r[EBX] && c.r[ESI] == c0.r[ESI] &&
               c.r[EDI] == c0.r[EDI] && c.r[EBP] == c0.r[EBP] && !c.r[EAX] && !c.r[ECX] && !c.r[EDX] && planes &&
-              same_ram({{YB, YB + 0x30000}}),
-          "taken: charged as the hook says, the return (esp + 8, eip, kept registers), only the back planes written");
+              same_ram({{YB, YB + 0x30000}, {CTX + 8, CTX + 12}}) && ld32(ram + CTX + 8) == PKT + 120,
+          "taken: charged as the hook says, the return (esp + 8, eip, kept registers), only the back planes and the reader's position (data + size) written");
     check(g_f.ctx == CTX && g_f.data == ram + PKT && g_f.size == 120 && g_f.w == (int)W && g_f.h == (int)H && g_f.mbw == 4 && g_f.mbh == 3 &&
               g_f.ypitch == 64 && g_f.uvpitch == 32 && g_f.ext == (1u | 8u | 3u << 6) && g_f.plane[0] == ram + YB && g_f.ref[1] == ram + YS + 0x10000 &&
               g_f.plane_len[0] == W * H && g_f.plane_len[2] == W * H / 4,

@@ -47,6 +47,10 @@ size_t xmv_check_desc(uint32_t ret, BinkRead rd, void *ctx, jit::NativeDesc out[
 //   - the decode's stack below the call's esp (32 KB; dead at the return);
 //   - eax, ecx, edx and the flags at the return: dead there: the caller's next bytes (checked) load eax and call the
 //     player's clock, whose head (checked) loads eax, edx and ecx and runs `test` before any of them is read;
+//   - the thread's xmm and x87 / MMX data registers: the decode leaves MMX / SSE values there (tags, top, control and
+//     status words, mxcsr unchanged; measured); volatile across a call, the native leaves them as they were;
+//   - the bit reader's cache and bit count at the return (context +0, +4; XMV_CTX_READER_DEAD); its position (+8)
+//     is the guest's: data + size;
 //   - the context's private ranges (XMV_CTX_PRIVATE): only the guest's decode reads them (with the native on the
 //     guest's decode never runs: every frame is the native's, a frame without a reference copies the shown set).
 // Videos over 1200 macroblocks (640x480) are refused: the private tables were measured at that size.
@@ -78,10 +82,17 @@ const XmvSite &xmv_site();
 size_t xmv_decode_desc(const XmvSite &s, BinkRead rd, void *ctx, jit::NativeDesc out[1]);
 uint32_t native_xmv_decode(Cpu &c, uint32_t budget);
 constexpr uint32_t XMV_DECODE_CHARGE = 2000;
-constexpr uint32_t XMV_CTX_PRIVATE[5][2] = {{0x0, 0xc}, {0x114, 0x118}, {0x160, 0x170}, {0x220, 0x1610}, {0x1620, 0x1710}};  // [lo, hi)
+constexpr uint32_t XMV_CTX_PRIVATE[4][2] = {{0x114, 0x118}, {0x160, 0x178}, {0x220, 0x1610}, {0x1620, 0x1710}};  // [lo, hi)
+constexpr uint32_t XMV_CTX_PRIVATE_END = 0x1710;
+// the decode's bit reader at the context's head: +0 the cache, +4 its bit count, +8 the position (XMV_CTX_DATA). The
+// player sets them to 0, 0 and the packet before every decode (measured at every frame); the decode leaves the
+// position at the packet's end (data + size, measured at every frame), which the native writes; the cache and bit
+// count it leaves are exempt (rewritten before any read)
+constexpr uint32_t XMV_CTX_READER_DEAD = 0x8;
 constexpr uint32_t XMV_MAX_MBS = 1200;  // guest instructions a native frame costs (as binknative's ExpandBink)
 // decoder context fields (byte-identical player code in every build seen); the planes are rasters, pitch 16 x the
 // macroblock width (Y) and 8 x (U, V), as the RGB32 frame driver reads them
+constexpr uint32_t XMV_CTX_DATA = 0x08;  // the packet (after its header word); the bit reader's position
 constexpr uint32_t XMV_CTX_W = 0x40, XMV_CTX_H = 0x44, XMV_CTX_EXT = 0xa0, XMV_CTX_SLICES = 0xa8, XMV_CTX_MBW = 0xdc,
                    XMV_CTX_MBH = 0xe0, XMV_CTX_SHOWN = 0xec, XMV_CTX_BACK = 0xfc;  // planes: Y, U, V pointers
 }  // namespace hle
