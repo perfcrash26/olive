@@ -275,6 +275,10 @@ void Nv2a::write_locked(uint32_t off, unsigned size, uint32_t val)
         }
         fb_start_.store(val, std::memory_order_relaxed);
     }
+    if (a == PVIDEO_STOP && (val & 1)) {  // the overlay stops: its buffers are released (as in xemu). The XDK's
+        regs_[PVIDEO_BUFFER] = 0;         // EnableOverlay(FALSE) writes STOP, then spins until BUFFER reads 0
+        __atomic_store_n(&pvideo_[(PVIDEO_BUFFER & 0xFFF) >> 2], 0u, __ATOMIC_RELAXED);
+    }
     if ((a >> 12) == 8) __atomic_store_n(&pvideo_[(a & 0xFFF) >> 2], val, __ATOMIC_RELAXED);  // PVIDEO: see overlay()
     regs_[a] = val;
 }

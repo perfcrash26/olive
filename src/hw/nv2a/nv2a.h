@@ -286,6 +286,7 @@ public:
                               PFB_CSTATUS = 0x10020C, PCRTC_INTR = 0x600100, PCRTC_INTR_EN = 0x600140,
                               PCRTC_START = 0x600800, PCIO_CRTC_STATUS = 0x6013DA, DAC_WRITE_ADDR = 0x6813C8,
                               DAC_DATA = 0x6813C9;
+    static constexpr uint32_t PVIDEO_BUFFER = 0x008700, PVIDEO_STOP = 0x008704;  // the video overlay (overlay())
 
     // statistics (gates / tracing)
     uint64_t methods = 0, pushed_words = 0;
