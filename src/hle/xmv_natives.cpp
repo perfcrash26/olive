@@ -291,6 +291,65 @@ static uint32_t xmv_rgb32(Cpu &c, uint32_t budget, int v)
     return XMV_CONV_COUNT[v];
 }
 
+// ---- X2a: the frame decode's return site
+namespace {
+// push esi; mov [ebp+8], edx; mov [esi+0xf8], eax; mov [esi+8], edi; mov [esi+4], ebx; call <decode>;
+// then mov eax, [ebp+8]; add edi, eax; dec dword [esi+0x3c]; mov [esi+8], edi; mov edi, ...
+const uint8_t CALL_PRE[16] = {0x56, 0x89, 0x55, 0x08, 0x89, 0x86, 0xf8, 0x00, 0x00, 0x00, 0x89, 0x7e, 0x08, 0x89, 0x5e, 0x04};
+const uint8_t CALL_POST[12] = {0x8b, 0x45, 0x08, 0x03, 0xf8, 0xff, 0x4e, 0x3c, 0x89, 0x7e, 0x08, 0x8b};
+// the frame decode's first bytes: push esi; mov esi, [esp+8]; push edi; mov ecx, esi; call
+const uint8_t DECODE_HEAD[9] = {0x56, 0x8b, 0x74, 0x24, 0x08, 0x57, 0x8b, 0xce, 0xe8};
+XmvDecodedHook g_decoded;
+uint32_t g_ret_tree[1][3];
+}  // namespace
+uint32_t xmv_detect_decode(BinkRead rd, void *ctx, const BinkRange *exec, size_t n, const char **why)
+{
+    uint32_t found = 0;
+    unsigned hits = 0;
+    if (why) *why = nullptr;
+    for (size_t i = 0; i < n; i++) {
+        if (exec[i].hi <= exec[i].lo || exec[i].hi - exec[i].lo < 33) continue;
+        const uint32_t span = exec[i].hi - exec[i].lo;
+        const uint8_t *base = rd(ctx, exec[i].lo, span);
+        if (!base) continue;
+        for (const uint8_t *p = base, *end = base + span - 33 + 1; p < end; p++) {
+            p = (const uint8_t *)memchr(p, CALL_PRE[0], (size_t)(end - p));
+            if (!p) break;
+            if (memcmp(p, CALL_PRE, 16) || p[16] != 0xe8 || memcmp(p + 21, CALL_POST, 12)) continue;
+            const uint32_t va = exec[i].lo + (uint32_t)(p - base), target = va + 21 + ld32(p + 17);
+            const uint8_t *t = rd(ctx, target, sizeof DECODE_HEAD);
+            if (!t || memcmp(t, DECODE_HEAD, sizeof DECODE_HEAD)) continue;
+            if (!hits++) found = va + 21;
+        }
+    }
+    if (hits > 1) {
+        if (why) *why = "the frame decode call found more than once";
+        return 0;
+    }
+    return found;
+}
+void xmv_set_decoded_hook(XmvDecodedHook h) { g_decoded = h; }
+// at the return site (esi = the decoder context, edi = the frame's data, [ebp+8] = its size): hand them to the hook,
+// then refuse (the guest code runs on, unchanged)
+uint32_t native_xmv_decoded(Cpu &c, uint32_t)
+{
+    if (!g_decoded) return 0;
+    const uint8_t *sz = c.mem->translate(c.r[EBP] + 8, 4);
+    if (sz) g_decoded(c.r[ESI], c.r[EDI], ld32(sz));
+    return 0;
+}
+size_t xmv_check_desc(uint32_t ret, BinkRead rd, void *ctx, jit::NativeDesc out[1])
+{
+    if (!ret) return 0;
+    const uint8_t *p = rd(ctx, ret, 16), *q = rd(ctx, ret - 21, 21);
+    if (!p || !q) return 0;
+    g_ret_tree[0][0] = ret - 21, g_ret_tree[0][1] = ret, g_ret_tree[0][2] = fnv1a(q, 21, false);
+    out[0] = NativeDesc{"xmv_decoded", "xmvchk", ret, {}, native_xmv_decoded, NATIVE_NOT_EXACT | NATIVE_DEFAULT_OFF};
+    memcpy(out[0].sig, p, 16);
+    out[0].tree = &g_ret_tree[0], out[0].tree_n = 1;
+    return 1;
+}
+
 uint32_t native_xmv_rgb32_a0(Cpu &c, uint32_t budget) { return xmv_rgb32(c, budget, 0); }
 uint32_t native_xmv_rgb32_aff(Cpu &c, uint32_t budget) { return xmv_rgb32(c, budget, 1); }
 

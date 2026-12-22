@@ -146,6 +146,12 @@ void Machine::detect_libraries()
         logf("[xbe] XMV colour converters at %08x / %08x: exact natives possible (marker xmvconv)", xb.conv[0], xb.conv[1]);
     }
     x86::hle::xmv_set_build(xb);
+    const char *xwhy;
+    if (const uint32_t ret = x86::hle::xmv_detect_decode(rd, this, exec.data(), exec.size(), &xwhy)) {  // X2a check (host)
+        x86::jit::NativeDesc d[1];
+        lib_natives.insert(lib_natives.end(), d, d + x86::hle::xmv_check_desc(ret, rd, this, d));
+        logf("[xbe] XMV frame decode returns at %08x: WMV2 check possible (OLIVE_XMVCHECK)", ret);
+    }
     x86::hle::JcalgBuild jb;
     if (x86::hle::jcalg_detect(rd, this, exec.data(), exec.size(), jb)) {
         x86::jit::NativeDesc d[1];

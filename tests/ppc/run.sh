@@ -32,6 +32,7 @@
 #   tests/ppc/run.sh ibr <games dir>      D2 step 0: Halo's ibrceil native against the interpreter on its DrawIndexedVertices (ibr_test.cpp)
 #   tests/ppc/run.sh xmvconv <games dir>  the XMV colour-converter natives against the interpreter on every XMV build (xmvconv_test.cpp)
 #   tests/ppc/run.sh jcalg <games dir>  the JCALG1 depacker native against the interpreter: streams, refusals, real blocks (jcalg_test.cpp)
+#   tests/ppc/run.sh xmvchk <games dir>  X2a: the WMV2 check's detector, native, hook and plane compare (xmvchk_test.cpp)
 #   tests/ppc/run.sh blockcheck <xbe> <eip> <args> [cases] [option...] | <xbe> @<list> [cases]   guest routines: tier 1, tier 2 and natives vs the interpreter on the same states (jit_block_check.cpp; lists: src/titles/*/routines.txt)
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -41,7 +42,7 @@ XBE=()  # blockcheck: an XBE given by its host path is mounted at /xbe
 if [ "$WHAT" = blockcheck ] && [ -f "${2:-}" ]; then
   XBE=(-v "$(cd "$(dirname "$2")" && pwd):/xbe:ro"); set -- "$1" "/xbe/$(basename "$2")" "${@:3}"
 fi
-if [ "$WHAT" = binkgen ] || [ "$WHAT" = binkrows ] || [ "$WHAT" = binkidct ] || [ "$WHAT" = binkwait ] || [ "$WHAT" = xmvconv ] || [ "$WHAT" = jcalg ] || [ "$WHAT" = ibr ]; then XBE=(-v "$(cd "${2:?games dir}" && pwd):/games:ro"); set -- "$1" /games; fi
+if [ "$WHAT" = binkgen ] || [ "$WHAT" = binkrows ] || [ "$WHAT" = binkidct ] || [ "$WHAT" = binkwait ] || [ "$WHAT" = xmvconv ] || [ "$WHAT" = jcalg ] || [ "$WHAT" = xmvchk ] || [ "$WHAT" = ibr ]; then XBE=(-v "$(cd "${2:?games dir}" && pwd):/games:ro"); set -- "$1" /games; fi
 docker --context "${CTX:-desktop-linux}" run --rm ${XBE[@]+"${XBE[@]}"} -e OLIVE_FUZZ_IR -e OLIVE_IRPASS_NOMMX -e OLIVE_IRPASS_MIXED -e OLIVE_IRPASS_ONLY -e OLIVE_IRPASS_DUMP -e OLIVE_FUNIT_STRESS -e OLIVE_FUNIT_NORANGES -e OLIVE_FUNIT_NOGLOBAL -e OLIVE_OPTEST_WINDOW -e OLIVE_FUNIT_ASYNC -e OLIVE_FUNIT_INLINE -e OLIVE_FUNIT_IR_MAX -e OLIVE_FUNIT_DUMP -e OLIVE_FUNIT_WHY -e OLIVE_FUNIT -e OLIVE_FUNIT_HOT -e OLIVE_JIT_MAXBLOCK -e OLIVE_TRACE_KCALL -e OLIVE_JIT_PROFILE -e OLIVE_JIT_DUMP -e OLIVE_JIT_CODE_KB -e OLIVE_JIT_TRACE_OP -e OLIVE_JIT_X87RUN_MIN -e OLIVE_JIT_NOX87RUNS -e OLIVE_FUZZ_COND16 -e OLIVE_FUZZ_MMX -e OLIVE_FUZZ_X87LIVE -e OLIVE_FUZZ_EDGE -e OLIVE_FUZZ_LEAN -e OLIVE_FUZZ_FLAGS -e OLIVE_FUZZ_MIX -e OLIVE_FUZZ_COVER -e OLIVE_FUZZ_X87 -e OLIVE_JIT_X87INL -e OLIVE_FUZZ_ONLY -e OLIVE_FUZZ_VIEWS -e OLIVE_FUZZ_FASTMEM -e OLIVE_FUZZ_PROTECT -e OLIVE_JIT_NOMASK -e OLIVE_JIT_MIRRORKEEP -e OLIVE_JIT_T2MASK -e OLIVE_JIT_SLOWMIRROR -e OLIVE_FUZZ_STRING -e OLIVE_FUZZ_STALE -e OLIVE_DUMP_FASTMEM -e OLIVE_FUZZ_DUMP -e OLIVE_FUZZ_IDIOM -e OLIVE_JIT_CMPFOLLOW -e OLIVE_JIT_FOLLOWALL -e OLIVE_JIT_CMPPROBE -v "$PWD:/src:ro" -v "$OUT:/out" olive-ppctest bash -c "
   set -e
   export CXX='powerpc-linux-gnu-g++ -static -pthread -D_FILE_OFFSET_BITS=64 -std=c++17 -O2 -g -mcpu=750 -Wall -Wno-unused-parameter -Wno-invalid-offsetof'
@@ -104,6 +105,7 @@ docker --context "${CTX:-desktop-linux}" run --rm ${XBE[@]+"${XBE[@]}"} -e OLIVE
   elif [ $WHAT = binkwait ]; then SRCS=\"\$CORE tests/ppc/binkwait_test\"; BIN=binkwait_test
   elif [ $WHAT = xmvconv ]; then SRCS=\"\$CORE tests/ppc/xmvconv_test\"; BIN=xmvconv_test
   elif [ $WHAT = jcalg ]; then SRCS=\"\$CORE tests/ppc/jcalg_test\"; BIN=jcalg_test
+  elif [ $WHAT = xmvchk ]; then SRCS=\"\$CORE src/host/xmv/xmv_check tests/ppc/xmvchk_test\"; BIN=xmvchk_test
   elif [ $WHAT = ibr ]; then SRCS=\"\$CORE tests/ppc/ibr_test\"; BIN=ibr_test
   elif [ $WHAT = lookup ]; then SRCS=\"\$CORE tests/ppc/lookup_test\"; BIN=lookup_test
   else echo unknown test $WHAT; exit 2; fi
@@ -117,6 +119,7 @@ docker --context "${CTX:-desktop-linux}" run --rm ${XBE[@]+"${XBE[@]}"} -e OLIVE
   if [ $WHAT = binkwait ]; then qemu-ppc -cpu 750 /tmp/binkwait_test /games; exit; fi
   if [ $WHAT = xmvconv ]; then qemu-ppc -cpu 750 /tmp/xmvconv_test /games; exit; fi
   if [ $WHAT = jcalg ]; then qemu-ppc -cpu 750 /tmp/jcalg_test /games; exit; fi
+  if [ $WHAT = xmvchk ]; then qemu-ppc -cpu 750 /tmp/xmvchk_test /games; exit; fi
   if [ $WHAT = ibr ]; then qemu-ppc -cpu 750 /tmp/ibr_test /games; exit; fi
   if [ $WHAT = lookup ]; then qemu-ppc -cpu 750 /tmp/lookup_test; exit; fi
   if [ $WHAT = blockcheck ]; then qemu-ppc -cpu 750 /tmp/jit_block_check ${*:2}; exit; fi

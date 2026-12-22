@@ -26,5 +26,18 @@ constexpr size_t XMV_NATIVES = 2;
 // the natives of a build's converters (group xmv, off by default, exact; signature = the image's first 16 bytes, call
 // tree = the whole routine); 0 when none is found or a signature is not readable
 size_t xmv_native_descs(const XmvBuild &b, BinkRead rd, void *ctx, jit::NativeDesc out[XMV_NATIVES]);
+
+// X2a, WMV2 check (diagnostics, host only): the return site of the player's one call to its frame decode (WMV2 packet ->
+// the decoder's YUV 4:2:0 planes), found by the call's code; a native there (group xmvchk, off by default, always
+// refused) hands the decoder context (esi), the frame's data (edi) and size ([ebp+8]) to a hook that decodes the
+// same packet with FFmpeg and compares the planes (src/host/xmv/xmv_check.cpp)
+uint32_t xmv_detect_decode(BinkRead rd, void *ctx, const BinkRange *exec, size_t n, const char **why);
+using XmvDecodedHook = void (*)(uint32_t ctx, uint32_t data, uint32_t size);
+void xmv_set_decoded_hook(XmvDecodedHook h);
+uint32_t native_xmv_decoded(Cpu &c, uint32_t budget);
+size_t xmv_check_desc(uint32_t ret, BinkRead rd, void *ctx, jit::NativeDesc out[1]);
+// decoder context fields (byte-identical player code in every build seen)
+constexpr uint32_t XMV_CTX_W = 0x40, XMV_CTX_H = 0x44, XMV_CTX_EXT = 0xa0, XMV_CTX_SLICES = 0xa8, XMV_CTX_YPITCH = 0xdc,
+                   XMV_CTX_UVPITCH = 0xe0, XMV_CTX_SHOWN = 0xec, XMV_CTX_BACK = 0xfc;  // planes: Y, U, V pointers
 }  // namespace hle
 }  // namespace x86
