@@ -3,7 +3,10 @@
 // main() sets up the machine and starts the threads (the thread / core map below and in app/app.h), then runs ProcUI,
 // the pads and the audio dump until HOME or the end of a test run. Logs over UDP ([olive] tag).
 #include <malloc.h>
+#include <string.h>
+#include <string>
 #include "app/app.h"
+#include "common/log.h"
 #include "bench/bench.h"
 
 OSMutex g_lock, g_io;
@@ -105,13 +108,31 @@ int main(int, char **)
 {
     WHBLogUdpInit();
     WHBLogCafeInit();
+    // olive::log lines go to stderr by default (not captured here): the IR debugging lines (run keys funitirmax,
+    // funitdump, t1dump) to the log; the rest stay off, as before
+    olive::log_set_sink([](olive::LogCh, olive::LogLv, const char *line) {
+        // the IR debugging lines and the code dumps (t1dump / funitdump: [t1..], [ir..], [gbytes])
+        if (strncmp(line, "[funit]", 7) && strncmp(line, "[ir", 3) && strncmp(line, "[t1", 3) && strncmp(line, "[gbytes]", 8)) return;
+        std::string t(line);
+        if (!t.empty() && t.back() == '\n') t.pop_back();
+        log_line(t.c_str());
+    });
     log_line("olive start");
     bench::battery_setup();  // a battery run's markers and keys: before any marker is read
     g_gpu_thread = !marker("nogputhread");
     WHBProcInit();
     pad_wiiu::init();
-    const bool audio = audio_ax::init();
-    if (!audio) WHBLogPrint("[olive] no audio (AX init failed)");
+    // marker noaudioout (A/B): no audio output at all (no AX, so no AX interrupt thread and no output callback on this
+    // core); the emulated sound hardware still runs
+    const bool audio_off = marker("noaudioout");
+    // AX is initialised from a thread on core 2, so its interrupt thread and alarms leave the emulator's core (console
+    // ax2: +13-17 % on tier 1 in both kit titles, identical hashes; core 0 changed a title's hashes and draws)
+    const int ax_core = 2;
+    int ax_ran = -1;
+    const bool audio = !audio_off && audio_ax::init(ax_core, &ax_ran);
+    if (audio_off) WHBLogPrint("[olive] noaudioout: no audio output (AX not started)");
+    else if (!audio) WHBLogPrint("[olive] no audio (AX init failed)");
+    else if (ax_core >= 0) WHBLogPrintf("[olive] AX initialised on core %d (-1: no thread, the caller's)", ax_ran);
 
     static olive::Machine m;  // 64 MB guest RAM: keep it off the stack
     m.log = log_line;

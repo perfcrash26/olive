@@ -14,7 +14,8 @@ BOOL fastmem_dsi(OSContext *ctx)
     const uint32_t stub = mm->jit->fault_stub(ctx->srr0);
     if (stub) {
         g_fastmem_faults++;
-        mm->jit->note_fault(ctx->srr0);  // a site that keeps faulting gets patched to its stub
+        // a site that keeps faulting gets patched to its stub (marker nomask: told apart when it was the RAM mirror)
+        mm->jit->note_fault(ctx->srr0, (ctx->dar - (uint32_t)(uintptr_t)mm->fast_window) >> 28 == 8);
         ctx->srr0 = stub;
         return TRUE;
     }
@@ -112,9 +113,13 @@ uint8_t *fastmem_window(olive::Machine &m, std::string &why)
             }
             return true;
         };
-    char b[120];
-    snprintf(b, sizeof b, "window %08x (RAM phys %08x, HLE phys %08x%s)", (unsigned)win, (unsigned)pram, (unsigned)phle,
-             m3 ? ", physical view" : "");
+    // marker nomask: where the RAM mirror (guest 0x80000000, the HLE pool at 0x8F000000) lands without the mask
+    const uint32_t hole = win + 0x80000000u;
+    m.fast_mirror_hole = true;
+    for (uint32_t off = 0; off < 0x10000000u && m.fast_mirror_hole; off += 0x20000) m.fast_mirror_hole = !OSIsAddressValid(hole + off);
+    char b[160];
+    snprintf(b, sizeof b, "window %08x (RAM phys %08x, HLE phys %08x%s), mirror at %08x %s", (unsigned)win, (unsigned)pram, (unsigned)phle,
+             m3 ? ", physical view" : "", (unsigned)hole, m.fast_mirror_hole ? "unmapped" : "in use");
     why = b;
     return (uint8_t *)(uintptr_t)win;
 }

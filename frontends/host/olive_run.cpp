@@ -14,6 +14,7 @@
 #include <deque>
 #include <map>
 #include <thread>
+#include <unordered_map>
 #include <string.h>
 
 #include <string>
@@ -21,6 +22,19 @@
 
 #include "machine/machine.h"
 #include "jit/jit.h"
+#include "jit/funit/discover.h"
+#include "jit/funit/ir_interp.h"
+#include "jit/funit/lift.h"
+#include "jit/funit/lower.h"
+#include "jit/funit/promote.h"
+#include "cpu/x86_interp.h"
+#include "test/call_watch.h"
+#include "titles/title.h"
+#include "cpu/x86_lazyflags.h"
+#include "hw/nv2a/stream_hash.h"
+#include "hle/bink_natives.h"
+#include "host/bink/bink_native.h"
+#include "kernel/kernel.h"
 
 namespace {
 
@@ -181,6 +195,139 @@ struct NullHw : olive::Nv2aBackend {
 };
 NullHw null_hw;
 
+// ---------------------------------------------------------------- OLIVE_GPUSTREAM (D1a)
+// a backend that draws nothing and hashes every call it gets (src/hw/nv2a/stream_hash.h): the triangles and the whole
+// NV097 state of each draw, clears; one hash per 10 emulated vblanks (not the guest's flips: titles flip in different
+// ways). Two runs of a state must print the same list (GPU thread off: deterministic); an exact GPU-side change must
+// keep it. Printed at the end (GPUSTREAM lines)
+bool gpustream = getenv("OLIVE_GPUSTREAM") != nullptr;
+struct GpuStreamHw : olive::Nv2aBackend {
+    olive::StreamHash s;
+    uint64_t at = 0, calls = 0;
+    void frame(olive::Nv2a &)
+    {
+        const uint64_t f = machine().vblanks / 10;
+        if (!calls) at = f;  // buckets from the first call (a loaded state starts at its own vblank count)
+        while (at < f) s.end_frame(), at++;
+        calls++;
+    }
+    // OLIVE_GPUSTREAM_DUMP=N: the first N calls' state and data hashes (GSDUMP lines; where two streams part);
+    // OLIVE_GPUSTREAM_DUMPAT=k: call k's whole state (GSSTATE lines, non-zero words)
+    long dump = getenv("OLIVE_GPUSTREAM_DUMP") ? atol(getenv("OLIVE_GPUSTREAM_DUMP")) : 0;
+    long dump_at = getenv("OLIVE_GPUSTREAM_DUMPAT") ? atol(getenv("OLIVE_GPUSTREAM_DUMPAT")) : -1;
+    static uint64_t fnv(const void *p, size_t n)
+    {
+        uint64_t h = 1469598103934665603ull;
+        for (size_t i = 0; i < n; i++) h = (h ^ ((const uint8_t *)p)[i]) * 1099511628211ull;
+        return h;
+    }
+    uint64_t st_h = 0;
+    void state(olive::Nv2a &g)
+    {
+        static uint32_t k[0x2000 / 4];
+        for (uint32_t i = 0; i < 0x2000 / 4; i++) k[i] = g.kelvin(i * 4);
+        // not state: ARRAY_ELEMENT16 / 32 carry index data (used as it comes, primitives.cpp; no renderer reads the
+        // last value) and the element fast path writes them without telling the split, so the shadow's copy lags
+        k[0x1800 / 4] = k[0x1808 / 4] = 0;
+        k[olive::K_OLIVE_IDXREF / 4] = 0;  // D2: index data too (a ring word, not state)
+        // nor the semaphore release value: it counts D3D's fences, which follow push-buffer space (MakeSpace), not
+        // what is drawn (D2 ibr: fewer index words, fewer fences, the same draws)
+        k[0x1D70 / 4] = 0;
+        s.call(olive::StreamHash::STATE, k, sizeof k);
+        if ((long)calls <= dump) st_h = fnv(k, sizeof k);
+        if ((long)calls == dump_at)
+            for (uint32_t i = 0; i < 0x2000 / 4; i++)
+                if (k[i]) printf("GSSTATE %04x %08x\n", i * 4, k[i]);
+    }
+    void note(const char *kind, const void *p, size_t n)
+    {
+        if ((long)calls <= dump) printf("GSDUMP %llu %s state %016llx data %016llx n %zu\n", (unsigned long long)calls, kind, (unsigned long long)st_h, (unsigned long long)fnv(p, n), n);
+    }
+    bool draw(olive::Nv2a &g, const std::vector<olive::Nv2aVtx> &v) override
+    {
+        frame(g);
+        state(g);
+        s.call(olive::StreamHash::DRAW, v.data(), v.size() * sizeof v[0]);
+        note("tris", v.data(), v.size() * sizeof v[0]);
+        return true;
+    }
+    // taken as the GX2 backend takes them (the split queues them, so a refusal would lose the draw there): the
+    // program inputs, or the indices (the arrays themselves are guest RAM, not hashed)
+    bool draw_program(olive::Nv2a &g, const float *in, size_t n, unsigned prim) override
+    {
+        frame(g);
+        state(g);
+        s.word(prim);
+        s.call(olive::StreamHash::DRAW_PROGRAM, in, n * 64 * sizeof(float));
+        note("prog", in, n * 64 * sizeof(float));
+        return true;
+    }
+    bool draw_arrays(olive::Nv2a &g, const uint32_t *idx, size_t n, unsigned prim, uint32_t imin, uint32_t imax) override
+    {
+        frame(g);
+        state(g);
+        s.word(prim), s.word(imin), s.word(imax);
+        s.call(olive::StreamHash::DRAW_ARRAYS, idx, n * 4);
+        note("arrays", idx, n * 4);
+        return true;
+    }
+    void sync() override {}
+    bool pending() const override { return false; }
+    void clear_zeta(olive::Nv2a &g, uint32_t z, bool d, bool st) override
+    {
+        frame(g);
+        const uint32_t w[3] = {z, d, st};
+        s.call(olive::StreamHash::CLEAR_ZETA, w, sizeof w);
+        note("zclear", w, sizeof w);
+    }
+    bool clear_color(olive::Nv2a &g, int x0, int y0, int x1, int y1, uint32_t c, uint32_t m) override
+    {
+        frame(g);
+        const uint32_t w[6] = {(uint32_t)x0, (uint32_t)y0, (uint32_t)x1, (uint32_t)y1, c, m};
+        s.call(olive::StreamHash::CLEAR_COLOR, w, sizeof w);
+        note("cclear", w, sizeof w);
+        return true;
+    }
+};
+GpuStreamHw gpustream_hw;
+// OLIVE_GPUSPLIT: the GPU split (records -> shadow -> backend) inline on the emulator thread (D1a: with OLIVE_GPUSTREAM
+// the stream must equal the direct path's; tools/gamerun.sh --split)
+olive::Nv2a split_shadow;
+void gpustream_report()
+{
+    gpustream_hw.s.end_frame();  // the frame in progress
+    const auto &f = gpustream_hw.s.frames;
+    uint64_t all = 1469598103934665603ull;
+    for (uint64_t x : f) all = (all ^ x) * 1099511628211ull;
+    printf("GPUSTREAM %zu frames, %llu calls, all %016llx\n", f.size(), (unsigned long long)gpustream_hw.calls, (unsigned long long)all);
+    for (size_t i = 0; i < f.size(); i++) printf("GPUSTREAM frame %zu %016llx\n", i, (unsigned long long)f[i]);
+}
+
+// OLIVE_FLIPSHOT=N:path (D1d): the colour surface of the guest's Nth finished frame after the start (or the loaded state)
+// into path (FrameShot, tools/frame-compare.py); FLIPSHOT line: the flip hash and the shot's own FNV must be equal
+std::string flipshot_path;
+void flipshot_setup(olive::Machine &m)
+{
+    const char *v = getenv("OLIVE_FLIPSHOT");
+    if (!v) return;
+    const char *c = strchr(v, ':');
+    const uint32_t n = (uint32_t)strtoul(v, nullptr, 10);
+    if (!c || !n) { fprintf(stderr, "OLIVE_FLIPSHOT=N:path\n"); exit(2); }
+    flipshot_path = c + 1;
+    m.gpu.hash_flip = m.gpu.guest_flips.load() + n;
+    m.gpu.flip_shot_on = true;
+}
+void flipshot_report(olive::Machine &m)
+{
+    if (flipshot_path.empty()) return;
+    const olive::FrameShot &s = m.gpu.flip_shot;
+    if (!s.taken()) { printf("FLIPSHOT none (flip %u not reached, %u flips)\n", m.gpu.hash_flip, m.gpu.guest_flips.load()); return; }
+    const uint32_t fh = m.gpu.flip_hash.load(), fnv = olive::surface_fnv(s.bytes.data(), (uint32_t)s.bytes.size()) | 1u;
+    const bool ok = olive::write_frame_shot(flipshot_path.c_str(), s);
+    printf("FLIPSHOT flip %u fmt %x %ux%u pitch %u hash %08x shot %08x %s, %s %s\n", m.gpu.hash_flip, s.fmt, s.w, s.h, s.pitch,
+           fh, fnv, fh == fnv ? "equal" : "DIFFER", ok ? "written" : "NOT written", flipshot_path.c_str());
+}
+
 void modestat_report()
 {
     std::vector<std::pair<uint64_t, uint64_t>> top;
@@ -287,6 +434,18 @@ void set_vblank_hook(Options &o)
             std::string path = o.every_dir + "/f" + std::to_string(mm.vblanks) + ".ppm";
             mm.logf("[host] frame %llu -> %s (hash %08x)", (unsigned long long)mm.vblanks, path.c_str(),
                     mm.screenshot_ppm(path.c_str()) ? mm.display_hash() : 0u);
+            // OLIVE_RAMHASH: all guest RAM hashed at each frame too (RAMHASH lines; tools/gamerun.sh --ramhash): an exact
+            // native must leave every byte as the guest code does, the bytes no frame or GPU call shows included
+            if (getenv("OLIVE_RAMHASH")) {
+                const uint8_t *r = mm.ram_host();
+                uint64_t h = 1469598103934665603ull;
+                for (uint32_t i = 0; i < olive::RAM_SIZE; i += 8) {
+                    uint64_t w;
+                    memcpy(&w, r + i, 8);
+                    h = (h ^ w) * 1099511628211ull;
+                }
+                printf("RAMHASH %llu %016llx\n", (unsigned long long)mm.vblanks, (unsigned long long)h);
+            }
         }
         if (!o.shot_at) return;
         if (mm.vblanks < o.shot_at || mm.stopped) return;
@@ -391,6 +550,580 @@ void trace_fn(const char *tf)
     };
 }
 
+// OLIVE_FUNCPROF=<file>: the exact guest profile function discovery reads (src/jit/funit, tools/funcs.sh): executions
+// per instruction address (from vblank OLIVE_FUNCPROF_FROM on, default 0) and calls per call target, direct and
+// indirect, as the JIT would see them ("I <addr> <n>" / "C <addr> <n>" lines, written at exit). Interpreter only; it
+// replaces the step hook of OLIVE_TRACE_FN / OLIVE_WATCH.
+std::unordered_map<uint32_t, uint64_t> fp_insn, fp_call;
+std::map<uint32_t, bool> fp_after_call;  // per thread: the instruction it ran last was a call
+uint64_t fp_from = 0;
+std::string fp_path;
+void funcprof(const char *path)
+{
+    fp_path = path;
+    if (const char *f = getenv("OLIVE_FUNCPROF_FROM")) fp_from = strtoull(f, nullptr, 10);
+    machine().on_step = [](olive::Thread &t) {
+        olive::Machine &mm = machine();
+        const uint32_t eip = t.cpu.eip;
+        if (mm.vblanks < fp_from) return;
+        bool &after = fp_after_call[t.id];
+        if (after) fp_call[eip]++, after = false;
+        fp_insn[eip]++;
+        const uint8_t *p = mm.ptr(eip, 2);
+        after = p && (p[0] == 0xE8 || (p[0] == 0xFF && ((p[1] >> 3) & 7) >= 2 && ((p[1] >> 3) & 7) <= 3));
+    };
+    atexit([] {
+        FILE *f = fopen(fp_path.c_str(), "w");
+        if (!f) { fprintf(stderr, "funcprof: cannot write %s\n", fp_path.c_str()); return; }
+        for (auto &kv : fp_insn) fprintf(f, "I %08x %llu\n", kv.first, (unsigned long long)kv.second);
+        for (auto &kv : fp_call) fprintf(f, "C %08x %llu\n", kv.first, (unsigned long long)kv.second);
+        fclose(f);
+        printf("[host] funcprof: %zu instruction addresses, %zu call targets -> %s\n", fp_insn.size(), fp_call.size(), fp_path.c_str());
+    });
+}
+
+// OLIVE_CALLWATCH=<section>[:<push lo>-<push hi>] (RAM offsets, hex): API-skip candidates (src/test/call_watch.h):
+// every top-level call into the XBE section, its guest instructions, and whether it changed memory outside the
+// caller's stack and the push buffer; from vblank OLIVE_CALLWATCH_FROM on (default 0). CALLWATCH lines at exit, by
+// instructions in calls that changed nothing. Interpreter only; it replaces the step hook of the other traces.
+olive::callwatch::Watch cw;
+std::string cw_sec;
+uint64_t cw_from = 0, cw_insns = 0;
+bool cw_on = false;
+void callwatch(const char *spec)
+{
+    olive::Machine &m = machine();
+    std::string s = spec;
+    cw_sec = s.substr(0, s.find(':'));
+    if (s.find(':') != std::string::npos) {
+        const std::string r = s.substr(s.find(':') + 1);
+        cw.push_lo = (uint32_t)strtoul(r.c_str(), nullptr, 16);
+        if (r.find('-') != std::string::npos) cw.push_hi = (uint32_t)strtoul(r.c_str() + r.find('-') + 1, nullptr, 16);
+    }
+    if (const char *f = getenv("OLIVE_CALLWATCH_FROM")) cw_from = strtoull(f, nullptr, 10);
+    m.on_step = [](olive::Thread &t) {
+        olive::Machine &mm = machine();
+        if (mm.vblanks < cw_from) return;
+        if (!cw_on) {  // the XBE is loaded by now: its section
+            for (const auto &x : mm.xbe.sections)
+                if (x.name == cw_sec) cw.lo = x.vaddr, cw.hi = x.vaddr + x.vsize;
+            if (!cw.hi) { fprintf(stderr, "callwatch: no section %s\n", cw_sec.c_str()); exit(2); }
+            printf("[host] callwatch: %s %08x-%08x, push buffer %08x-%08x, from vblank %llu\n", cw_sec.c_str(), cw.lo, cw.hi,
+                   cw.push_lo, cw.push_hi, (unsigned long long)cw_from);
+            cw.attach(mm.mem, mm.ram_host(), olive::RAM_SIZE), cw_on = true;
+        }
+        cw_insns++;
+        const uint32_t esp = t.cpu.r[x86::ESP];
+        const uint8_t *h = mm.ptr(esp, 4);
+        const uint32_t off = h && h >= mm.ram_host() && h < mm.ram_host() + olive::RAM_SIZE ? (uint32_t)(h - mm.ram_host()) : ~0u;
+        cw.before(t.id, t.cpu.eip, esp, off);
+    };
+    atexit([] {
+        uint64_t calls = 0, insns = 0, same = 0, same_insns = 0;
+        for (const auto &kv : cw.entries) calls += kv.second.calls, insns += kv.second.insns, same += kv.second.same, same_insns += kv.second.same_insns;
+        printf("CALLWATCH total: %llu guest instructions watched, %llu calls into the section (%llu instructions, %.1f %%), "
+               "%llu changed nothing (%llu instructions, %.1f %%)\n", (unsigned long long)cw_insns, (unsigned long long)calls,
+               (unsigned long long)insns, cw_insns ? 100.0 * insns / cw_insns : 0.0, (unsigned long long)same,
+               (unsigned long long)same_insns, cw_insns ? 100.0 * same_insns / cw_insns : 0.0);
+        int k = 0;
+        for (const auto &kv : cw.ranked()) {
+            if (k++ == 40) break;
+            const auto &e = kv.second;
+            printf("CALLWATCH %08x calls %llu insns %llu (%.2f %%) same %llu (%.1f %% of calls) same-insns %llu (%.2f %% of all) "
+                   "push bytes %llu (same %llu)\n", kv.first, (unsigned long long)e.calls, (unsigned long long)e.insns,
+                   cw_insns ? 100.0 * e.insns / cw_insns : 0.0, (unsigned long long)e.same, e.calls ? 100.0 * e.same / e.calls : 0.0,
+                   (unsigned long long)e.same_insns, cw_insns ? 100.0 * e.same_insns / cw_insns : 0.0,
+                   (unsigned long long)e.push_bytes, (unsigned long long)e.same_push);
+        }
+    });
+}
+
+// OLIVE_FUNIT_CHECK=<funcprof.txt>: differential test of the function-unit lift (src/jit/funit). Functions come from
+// the XBE entry and the call targets in the file (an OLIVE_FUNCPROF output). When a thread reaches a function's
+// entry (its first 3 entries, then every 256th; OLIVE_FUNIT_CHECK_MAX tests at most, default 4000), the function's IR
+// runs from that state (src/jit/funit/ir_interp) until it leaves the function; its register, flag, x87 / SSE and
+// memory results are kept, memory is put back, the x86 interpreter runs the same number of instructions, and the
+// two results are compared. The game continues from the interpreter's result. Interpreter only.
+struct FuState {
+    x86::funit::FunctionMap map;
+    std::map<uint32_t, x86::funit::IrFunc> irs;
+    std::map<uint32_t, bool> lift_ok;
+    std::map<uint32_t, uint64_t> hits, fails_by;
+    std::vector<std::pair<uint32_t, uint32_t>> code;
+    std::vector<std::vector<uint8_t>> snap;  // per memory region
+    uint64_t tests = 0, pass = 0, fail = 0, skip_mmio = 0, skip_fault = 0, skip_lift = 0, ref_fault = 0, max = 4000;
+    uint64_t insns = 0, interp = 0, verify_fail = 0, promote_fail = 0;
+    uint64_t st_before[3] = {}, st_after[3] = {};  // instructions, Gets, Puts (static) before / after promotion
+    bool promote = getenv("OLIVE_FUNIT_PROMOTE") && atoi(getenv("OLIVE_FUNIT_PROMOTE")) != 0;
+    bool lower = getenv("OLIVE_FUNIT_PROMOTE") && atoi(getenv("OLIVE_FUNIT_PROMOTE")) == 2;
+    std::vector<std::string> details;
+    std::string seeds;
+    bool built = false;
+};
+FuState *fu;
+
+void fu_build(olive::Machine &m)
+{
+    fu->built = true;
+    for (auto &s : m.xbe.sections) {
+        const std::string &n = s.name;
+        const bool code = n == ".text" || (!n.empty() && n[0] != '.' && n.compare(0, 2, "$$") != 0 && n != "DOLBY" && n != "XON_RD");
+        if (code) fu->code.push_back({s.vaddr, s.vaddr + s.vsize});
+    }
+    std::vector<uint32_t> seeds = {m.xbe.entry};
+    if (FILE *f = fopen(fu->seeds.c_str(), "r")) {
+        char kind;
+        unsigned a;
+        unsigned long long n;
+        while (fscanf(f, " %c %x %llu", &kind, &a, &n) == 3)
+            if (kind == 'C') seeds.push_back(a);
+        fclose(f);
+    }
+    fu->map.build([&m](uint32_t a, uint32_t n) -> const uint8_t * {
+        for (auto &c : fu->code)
+            if (a >= c.first && a + n <= c.second) return machine().ptr(a, n);
+        return nullptr;
+    }, seeds);
+    printf("[funit] %zu functions from %zu seeds\n", fu->map.functions().size(), seeds.size());
+}
+
+// pages of every memory region that differ from the snapshot: (region, page offset) -> current bytes
+std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> fu_dirty(olive::Machine &m)
+{
+    std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> d;
+    for (int r = 0; r < m.mem.nregions; r++) {
+        const auto &rg = m.mem.regions[r];
+        for (uint32_t o = 0; o < rg.size; o += 4096) {
+            const uint32_t n = std::min<uint32_t>(4096, rg.size - o);
+            if (memcmp(rg.host + o, fu->snap[r].data() + o, n)) d[{r, o}] = std::vector<uint8_t>(rg.host + o, rg.host + o + n);
+        }
+    }
+    return d;
+}
+
+void fu_restore(olive::Machine &m, const std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> &d)
+{
+    for (auto &kv : d) memcpy(m.mem.regions[kv.first.first].host + kv.first.second, fu->snap[kv.first.first].data() + kv.first.second, kv.second.size());
+}
+
+void fu_test(olive::Machine &m, olive::Thread &t, const x86::funit::IrFunc &f)
+{
+    fu->tests++;
+    fu->snap.resize(m.mem.nregions);
+    for (int r = 0; r < m.mem.nregions; r++) fu->snap[r].assign(m.mem.regions[r].host, m.mem.regions[r].host + m.mem.regions[r].size);
+    const x86::Cpu c0 = t.cpu;
+    x86::Cpu ci = c0;
+    const x86::funit::IrRun res = x86::funit::run_ir(f, ci, 5000);
+    auto dirty_ir = fu_dirty(m);
+    fu_restore(m, dirty_ir);
+    if (res.why == x86::funit::IrRun::MMIO || res.why == x86::funit::IrRun::FAULT || res.why == x86::funit::IrRun::UNSUPPORTED || res.insns == 0) {
+        (res.why == x86::funit::IrRun::FAULT ? fu->skip_fault : fu->skip_mmio)++;
+        return;
+    }
+    x86::Cpu cr = c0;
+    for (uint64_t i = 0; i < res.insns; i++) {
+        x86::step(cr);
+        if (cr.fault != x86::Fault::None) { fu->ref_fault++; t.cpu = c0; return; }  // memory: interpreter's partial run stays
+    }
+    x86::jit::materialize(ci);
+    std::string why;
+    char b[200];
+    for (int r = 0; r < 8; r++)
+        if (ci.r[r] != cr.r[r]) snprintf(b, sizeof b, " r%d %08x/%08x", r, ci.r[r], cr.r[r]), why += b;
+    if (ci.eip != cr.eip) snprintf(b, sizeof b, " eip %08x/%08x", ci.eip, cr.eip), why += b;
+    if ((ci.eflags ^ cr.eflags) & x86::F_ARITH) snprintf(b, sizeof b, " eflags %03x/%03x", ci.eflags & x86::F_ARITH, cr.eflags & x86::F_ARITH), why += b;
+    if (memcmp(&ci.fpu, &cr.fpu, sizeof ci.fpu) || memcmp(ci.xmm, cr.xmm, sizeof ci.xmm) || ci.mxcsr != cr.mxcsr) why += " x87/sse";
+    auto dirty_ref = fu_dirty(m);
+    std::map<std::pair<int, uint32_t>, bool> pages;
+    for (auto &kv : dirty_ir) pages[kv.first] = true;
+    for (auto &kv : dirty_ref) pages[kv.first] = true;
+    for (auto &kv : pages) {
+        const auto &rg = m.mem.regions[kv.first.first];
+        const uint32_t o = kv.first.second, n = std::min<uint32_t>(4096, rg.size - o);
+        const uint8_t *pi = dirty_ir.count(kv.first) ? dirty_ir[kv.first].data() : fu->snap[kv.first.first].data() + o;
+        if (memcmp(pi, rg.host + o, n)) {
+            uint32_t at = 0;
+            while (at < n && pi[at] == rg.host[o + at]) at++;
+            snprintf(b, sizeof b, " mem %08x", rg.base + o + at), why += b;
+            break;
+        }
+    }
+    fu->insns += res.insns;
+    if (why.empty()) fu->pass++;
+    else {
+        fu->fail++, fu->fails_by[f.entry]++;
+        if (fu->details.size() < 40) {
+            snprintf(b, sizeof b, "fn %08x from %08x, %llu insns:", f.entry, c0.eip, (unsigned long long)res.insns);
+            fu->details.push_back(b + why);
+        }
+    }
+    t.cpu = cr;  // the game continues from the interpreter's result (memory already holds it)
+}
+
+// OLIVE_JIT_CHECK=<n>: lockstep differential of the JIT against the interpreter (PowerPC hosts; the IR backend too:
+// OLIVE_FUNIT=2 OLIVE_FUNIT_HOT=1 makes every function an IR unit at its first entry). Every n-th JIT run gets a
+// random budget (half the time a small one: budget exits everywhere) and runs twice from the same state: the JIT,
+// then the interpreter; registers, eip, EFLAGS, x87 / SSE and memory must agree. Runs that touch MMIO, I/O ports or
+// run kernel calls in the dispatcher are not compared. A mismatch is narrowed to the first instruction whose result
+// differs. OLIVE_JIT_CHECK_MAX: comparisons at most (default 3000). The game continues from the interpreter's result.
+struct JitCheck {
+    uint64_t every = 1, max = 3000, calls = 0, checks = 0, pass = 0, fail = 0, skip_dev = 0, insns = 0, settled = 0, settled_dev = 0;
+    uint64_t rng = 0x9E3779B97F4A7C15ull;
+    std::vector<std::vector<uint8_t>> snap;
+    std::vector<std::string> details;
+    bool wrapped = false;
+};
+JitCheck *jc;
+uint64_t g_dev_n;  // MMIO and port accesses
+struct DevWrap {
+    void *ctx;
+    uint32_t (*rd)(void *, uint32_t, unsigned);
+    void (*wr)(void *, uint32_t, unsigned, uint32_t);
+} g_devw[8];
+uint32_t (*g_io_in)(x86::Cpu *, uint16_t, int);
+void (*g_io_out)(x86::Cpu *, uint16_t, int, uint32_t);
+uint32_t dev_rd(void *p, uint32_t a, unsigned n) { g_dev_n++; DevWrap *w = (DevWrap *)p; return w->rd(w->ctx, a, n); }
+void dev_wr(void *p, uint32_t a, unsigned n, uint32_t v) { g_dev_n++; DevWrap *w = (DevWrap *)p; w->wr(w->ctx, a, n, v); }
+uint32_t io_in_w(x86::Cpu *c, uint16_t port, int n) { g_dev_n++; return g_io_in(c, port, n); }
+void io_out_w(x86::Cpu *c, uint16_t port, int n, uint32_t v) { g_dev_n++; g_io_out(c, port, n, v); }
+
+void jc_snapshot(olive::Machine &m)
+{
+    jc->snap.resize(m.mem.nregions);
+    for (int r = 0; r < m.mem.nregions; r++) jc->snap[r].assign(m.mem.regions[r].host, m.mem.regions[r].host + m.mem.regions[r].size);
+}
+// pages differing from the snapshot: (region, offset) -> their bytes now
+std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> jc_dirty(olive::Machine &m)
+{
+    std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> d;
+    for (int r = 0; r < m.mem.nregions; r++) {
+        const auto &rg = m.mem.regions[r];
+        for (uint32_t o = 0; o < rg.size; o += 4096) {
+            const uint32_t n = std::min<uint32_t>(4096, rg.size - o);
+            if (memcmp(rg.host + o, jc->snap[r].data() + o, n)) d[{r, o}] = std::vector<uint8_t>(rg.host + o, rg.host + o + n);
+        }
+    }
+    return d;
+}
+void jc_restore(olive::Machine &m, const std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> &d)
+{
+    for (auto &kv : d) memcpy(m.mem.regions[kv.first.first].host + kv.first.second, jc->snap[kv.first.first].data() + kv.first.second, kv.second.size());
+}
+// the differences of two results ("" = none)
+std::string jc_diff(olive::Machine &m, x86::Cpu a, x86::Cpu b, std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> &ja,
+                    std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> &ib)
+{
+    const x86::Cpu a0 = a, b0 = b;
+    x86::jit::materialize(a), x86::jit::materialize(b);
+    std::string why;
+    char t[120];
+    if ((a.eflags ^ b.eflags) & x86::F_ARITH)
+        snprintf(t, sizeof t, " lazy %x %08x %08x %08x %03x/%x %08x %08x %08x %03x", a0.lf_kind, a0.lf_a, a0.lf_b, a0.lf_r, a0.eflags & 0xFFF, b0.lf_kind,
+                 b0.lf_a, b0.lf_b, b0.lf_r, b0.eflags & 0xFFF), why += t;
+    if ((a.eflags ^ b.eflags) & x86::F_ARITH)
+        for (int r = 0; r < 8; r++) snprintf(t, sizeof t, " %c%08x", "acdbspio"[r], b.r[r]), why += t;
+    for (int r = 0; r < 8; r++)
+        if (a.r[r] != b.r[r]) snprintf(t, sizeof t, " r%d %08x/%08x", r, a.r[r], b.r[r]), why += t;
+    if (a.eip != b.eip) snprintf(t, sizeof t, " eip %08x/%08x", a.eip, b.eip), why += t;
+    if ((a.eflags ^ b.eflags) & (x86::F_ARITH | 0x400)) snprintf(t, sizeof t, " eflags %03x/%03x", a.eflags & 0xFFF, b.eflags & 0xFFF), why += t;
+    for (int k = 0; k < 8; k++)
+        if (a.fpu.st[k].sig != b.fpu.st[k].sig || a.fpu.st[k].se != b.fpu.st[k].se) { snprintf(t, sizeof t, " st-phys%d", k), why += t; break; }
+    if (a.fpu.top != b.fpu.top || a.fpu.empty != b.fpu.empty) snprintf(t, sizeof t, " top/tags %u %02x/%u %02x", a.fpu.top, a.fpu.empty, b.fpu.top, b.fpu.empty), why += t;
+    if (a.fpu.cw != b.fpu.cw || a.fpu.sw != b.fpu.sw) snprintf(t, sizeof t, " cw/sw %04x %04x/%04x %04x", a.fpu.cw, a.fpu.sw, b.fpu.cw, b.fpu.sw), why += t;
+    if (memcmp(a.xmm, b.xmm, sizeof a.xmm) || a.mxcsr != b.mxcsr) why += " sse";
+    std::map<std::pair<int, uint32_t>, bool> pages;
+    for (auto &kv : ja) pages[kv.first] = true;
+    for (auto &kv : ib) pages[kv.first] = true;
+    for (auto &kv : pages) {
+        const auto &rg = m.mem.regions[kv.first.first];
+        const uint32_t o = kv.first.second, n = std::min<uint32_t>(4096, rg.size - o);
+        const uint8_t *pa = ja.count(kv.first) ? ja[kv.first].data() : jc->snap[kv.first.first].data() + o;
+        const uint8_t *pb = ib.count(kv.first) ? ib[kv.first].data() : jc->snap[kv.first.first].data() + o;
+        if (memcmp(pa, pb, n)) {
+            uint32_t at = 0;
+            while (at < n && pa[at] == pb[at]) at++;
+            snprintf(t, sizeof t, " mem %08x %02x/%02x", rg.base + o + at, pa[at], pb[at]), why += t;
+            break;
+        }
+    }
+    return why;
+}
+// from c0 (memory = the snapshot): b instructions through the JIT and through the interpreter; their differences.
+// Memory is left at the snapshot. eip_last: the address of the interpreter's last instruction
+void jc_apply(olive::Machine &m, const std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> &d)
+{
+    for (auto &kv : d) memcpy(m.mem.regions[kv.first.first].host + kv.first.second, kv.second.data(), kv.second.size());
+}
+// results that differ only in EFLAGS: the JIT may leave dead flags stale at an exit (the next code writes them before
+// reading; inc / dec loops carry a dead CF a long way). Both go on in the interpreter (from the memory state "base")
+// to the first step where they are the same again (4096 at most); they pass when memory agrees there too. Memory ends as base. "" = the same.
+std::string jc_compare(olive::Machine &m, const x86::Cpu &cj, const x86::Cpu &ci, std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> &dj,
+                       std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> &di, const std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> &base)
+{
+    std::string why = jc_diff(m, cj, ci, dj, di);
+    if (why.empty()) return why;
+    x86::Cpu a = cj, b = ci;
+    x86::jit::materialize(a), x86::jit::materialize(b);
+    a.eflags = (a.eflags & ~x86::F_ARITH) | (b.eflags & x86::F_ARITH);
+    if (!jc_diff(m, a, b, dj, di).empty()) return why;  // more than flags
+    // where they converge: the JIT side's registers / EFLAGS / eip per step, then the interpreter side step by step
+    // until it equals the same step (stopping there keeps the replays clear of kernel calls and devices further on,
+    // whose host state the first replay would change for the second)
+    const uint64_t dev0 = g_dev_n;
+    struct St { uint32_t r[8], eip, efl; };
+    auto st = [](x86::Cpu c) { x86::jit::materialize(c); St t; memcpy(t.r, c.r, 32); t.eip = c.eip, t.efl = c.eflags & x86::F_ARITH; return t; };
+    auto same = [](const St &x, const St &y) { return !memcmp(x.r, y.r, 32) && x.eip == y.eip && x.efl == y.efl; };
+    std::vector<St> trace;
+    x86::Cpu s0 = cj;
+    for (int i = 0; i < 4096 && s0.fault == x86::Fault::None; i++) x86::step(s0), trace.push_back(st(s0));
+    jc_restore(m, jc_dirty(m)), jc_apply(m, base);
+    x86::Cpu s1 = ci;
+    size_t at = 0;
+    for (; at < trace.size() && s1.fault == x86::Fault::None; at++) {
+        x86::step(s1);
+        if (same(st(s1), trace[at])) break;
+    }
+    std::map<std::pair<int, uint32_t>, std::vector<uint8_t>> d1 = jc_dirty(m), d0;
+    jc_restore(m, d1), jc_apply(m, base);
+    if (at == trace.size()) return why + " | no convergence in 4096";
+    s0 = cj;
+    for (size_t i = 0; i <= at; i++) x86::step(s0);
+    d0 = jc_dirty(m);
+    jc_restore(m, d0), jc_apply(m, base);
+    jc->settled_dev += g_dev_n != dev0;
+    const std::string w = jc_diff(m, s0, s1, d0, d1);
+    if (w.empty()) { jc->settled++; return w; }
+    char t[48];
+    snprintf(t, sizeof t, " | after %zu more:", at + 1);
+    return why + t + w;
+}
+
+std::string jc_pair(olive::Machine &m, const x86::Cpu &c0, uint64_t b, uint64_t &ran, uint32_t &eip_last)
+{
+    x86::Cpu cj = c0;
+    ran = m.jit->run(cj, b);
+    auto dj = jc_dirty(m);
+    jc_restore(m, dj);
+    x86::Cpu ci = c0;
+    eip_last = ci.eip;
+    for (uint64_t i = 0; i < ran; i++) {
+        eip_last = ci.eip;
+        x86::step(ci);
+        if (ci.fault != x86::Fault::None) break;
+    }
+    auto di = jc_dirty(m);
+    const std::string w = jc_compare(m, cj, ci, dj, di, di);
+    jc_restore(m, di);
+    return w;
+}
+
+void jit_check(const char *every)
+{
+    jc = new JitCheck;
+    jc->every = std::max<uint64_t>(1, strtoull(every, nullptr, 10));
+    if (const char *mx = getenv("OLIVE_JIT_CHECK_MAX")) jc->max = strtoull(mx, nullptr, 10);
+    machine().jit_run = [](olive::Thread &t, uint64_t budget) -> uint64_t {
+        olive::Machine &m = machine();
+        x86::Cpu &c = t.cpu;
+        if (!jc->wrapped) {  // count device accesses (before anything is compiled)
+            jc->wrapped = true;
+            for (int k = 0; k < m.mem.nmmio; k++) {
+                auto &mm = m.mem.mmios[k];
+                g_devw[k] = {mm.ctx, mm.read, mm.write};
+                mm.ctx = &g_devw[k], mm.read = dev_rd, mm.write = dev_wr;
+            }
+        }
+        if (c.io_in && c.io_in != io_in_w) g_io_in = c.io_in, c.io_in = io_in_w;
+        if (c.io_out && c.io_out != io_out_w) g_io_out = c.io_out, c.io_out = io_out_w;
+        if (jc->checks >= jc->max || ++jc->calls % jc->every) return m.jit->run(c, budget);
+        jc->rng = jc->rng * 6364136223846793005ull + 1442695040888963407ull;
+        uint64_t b = (jc->rng >> 33) % budget + 1;
+        if ((jc->rng >> 20) & 1) b = std::min<uint64_t>(b, 1 + (jc->rng >> 40) % 64);
+        jc_snapshot(m);
+        const x86::Cpu c0 = c;
+        // natives (host code for guest routines) charge their own counts (some only the entry block): checked by
+        // nativecheck, not here; API skips leave a call's work out by design (judged by frame hashes)
+        auto nat = [&] {
+            uint64_t n = m.jit->stats.native_calls - m.jit->stats.native_refused;
+            for (uint32_t k : m.jit->stats.api_skips) n += k;
+            return n;
+        };
+        const uint64_t d0 = g_dev_n, k0 = m.jit->stats.kcalls_fast, n0 = nat();
+        const uint64_t n = m.jit->run(c, b);
+        if (g_dev_n != d0 || m.jit->stats.kcalls_fast != k0 || nat() != n0 || n == 0) { jc->skip_dev += n != 0; return n; }  // goes on from the JIT
+        const x86::Cpu cj = c;
+        auto dj = jc_dirty(m);
+        jc_restore(m, dj);
+        x86::Cpu ci = c0;
+        for (uint64_t i = 0; i < n; i++) {
+            x86::step(ci);
+            if (ci.fault != x86::Fault::None) break;
+        }
+        auto di = jc_dirty(m);
+        const std::string why = jc_compare(m, cj, ci, dj, di, di);
+        jc->checks++, jc->insns += n;
+        if (why.empty()) { jc->pass++; c = cj; return n; }  // memory: the interpreter's (the same)
+        jc->fail++;
+        if (jc->details.size() < 20) {
+            // narrow: the smallest budget whose results differ
+            jc_restore(m, di);
+            uint64_t lo = 0, hi = n, ran = 0;
+            uint32_t at = 0;
+            std::string w = why;
+            while (hi - lo > 1) {
+                const uint64_t mid = (lo + hi) / 2;
+                const std::string d = jc_pair(m, c0, mid, ran, at);
+                if (d.empty()) lo = mid; else hi = mid, w = d;
+            }
+            jc_pair(m, c0, hi, ran, at);
+            char s[400];
+            snprintf(s, sizeof s, "from %08x (budget %llu): first difference after %llu instructions, the last at %08x:", c0.eip, (unsigned long long)b,
+                     (unsigned long long)hi, at);
+            jc->details.push_back(s + w);
+            fprintf(stderr, "[jitcheck] FAIL %s\n", jc->details.back().c_str());
+            if (jc->details.size() <= 8) {  // the JIT near the difference: budget -> instructions reported, eip, esp
+                std::string tr = "[jitcheck]   jit steps:";
+                for (uint64_t k = hi > 12 ? hi - 12 : 1; k <= hi + 2; k++) {
+                    x86::Cpu t = c0;
+                    const uint64_t r = m.jit->run(t, k);
+                    jc_restore(m, jc_dirty(m));
+                    snprintf(s, sizeof s, " %llu:%llu@%08x/%08x", (unsigned long long)k, (unsigned long long)r, t.eip, t.r[4]), tr += s;
+                }
+                fprintf(stderr, "%s\n", tr.c_str());
+            }
+            // the interpreter's result: run it again from the snapshot
+            ci = c0;
+            for (uint64_t i = 0; i < n; i++) {
+                x86::step(ci);
+                if (ci.fault != x86::Fault::None) break;
+            }
+            di = jc_dirty(m);
+        }
+        // the interpreter's writes did not go through the JIT: compiled code on those pages is dropped
+        for (auto &kv : di) m.mem.note_write(m.mem.regions[kv.first.first].host + kv.first.second, (uint32_t)kv.second.size());
+        for (auto &kv : dj) m.mem.note_write(m.mem.regions[kv.first.first].host + kv.first.second, (uint32_t)kv.second.size());
+        c = ci;
+        return n;
+    };
+    atexit([] {
+        printf("[jitcheck] %llu runs compared, %llu pass (%llu after stale dead flags, %llu of those touching devices), %llu FAIL; %llu not compared "
+               "(devices / kernel calls / natives / API skips); %llu guest instructions\n",
+               (unsigned long long)jc->checks, (unsigned long long)jc->pass, (unsigned long long)jc->settled, (unsigned long long)jc->settled_dev,
+               (unsigned long long)jc->fail, (unsigned long long)jc->skip_dev, (unsigned long long)jc->insns);
+        for (auto &d : jc->details) printf("[jitcheck]   %s\n", d.c_str());
+    });
+}
+
+void funit_check(const char *seeds)
+{
+    fu = new FuState;
+    fu->seeds = seeds;
+    if (const char *mx = getenv("OLIVE_FUNIT_CHECK_MAX")) fu->max = strtoull(mx, nullptr, 10);
+    machine().on_step = [](olive::Thread &t) {
+        olive::Machine &mm = machine();
+        if (!fu->built) fu_build(mm);
+        if (fu->tests >= fu->max) return;
+        const auto &fns = fu->map.functions();
+        auto it = fns.find(t.cpu.eip);
+        if (it == fns.end()) return;
+        const uint64_t h = ++fu->hits[it->first];
+        if (h > 3 && h % 256) return;
+        if (!fu->lift_ok.count(it->first)) {
+            x86::funit::CodeBytes cb = [](uint32_t a, uint32_t n) -> const uint8_t * {
+                for (auto &c : fu->code)
+                    if (a >= c.first && a + n <= c.second) return machine().ptr(a, n);
+                return nullptr;
+            };
+            fu->lift_ok[it->first] = x86::funit::lift(it->second, cb, fu->irs[it->first]);
+            if (fu->lift_ok[it->first]) {  // every lifted unit must verify
+                const std::string e = x86::funit::verify(fu->irs[it->first]);
+                if (!e.empty()) {
+                    fu->verify_fail++, fu->lift_ok[it->first] = false;
+                    if (fu->details.size() < 40) fu->details.push_back("verify " + std::to_string(it->first) + ": " + e);
+                }
+            }
+            if (fu->lift_ok[it->first] && fu->promote) {  // the tests run the promoted (SSA) form
+                x86::funit::IrFunc &ir = fu->irs[it->first];
+                auto count = [](const x86::funit::IrFunc &g, uint64_t *s) {
+                    for (auto &b : g.blocks)
+                        for (auto v : b.body) {
+                            const auto op = g.at(v).op;
+                            s[0]++, s[1] += op == x86::funit::Op::Get, s[2] += op == x86::funit::Op::Put;
+                        }
+                };
+                count(ir, fu->st_before);
+                std::string e;
+                if (!x86::funit::promote(ir, &e)) {
+                    fu->promote_fail++, fu->lift_ok[it->first] = false;
+                    if (fu->details.size() < 40) fu->details.push_back("promote " + std::to_string(it->first) + ": " + e);
+                } else if (fu->lower && (!x86::funit::lower_flags(ir, &e) || !x86::funit::lower_x87(ir, &e))) {  // OLIVE_FUNIT_PROMOTE=2: lowered too
+                    fu->promote_fail++, fu->lift_ok[it->first] = false;
+                    if (fu->details.size() < 40) fu->details.push_back("lower " + std::to_string(it->first) + ": " + e);
+                } else count(ir, fu->st_after);
+            }
+            fu->interp += fu->irs[it->first].interp_insns;
+        }
+        if (!fu->lift_ok[it->first]) { fu->skip_lift++; return; }
+        fu_test(mm, t, fu->irs[it->first]);
+    };
+    atexit([] {
+        uint64_t gi = 0, ii = 0;
+        for (auto &kv : fu->irs) gi += kv.second.guest_insns, ii += kv.second.interp_insns;
+        printf("[funit] check: %llu tests, %llu pass, %llu FAIL; skipped: mmio %llu, fault %llu, lift %llu, reference fault %llu; "
+               "%llu guest instructions compared\n", (unsigned long long)fu->tests, (unsigned long long)fu->pass,
+               (unsigned long long)fu->fail, (unsigned long long)fu->skip_mmio, (unsigned long long)fu->skip_fault,
+               (unsigned long long)fu->skip_lift, (unsigned long long)fu->ref_fault, (unsigned long long)fu->insns);
+        printf("[funit] verify failures %llu\n", (unsigned long long)fu->verify_fail);
+        if (fu->promote)
+            printf("[funit] promoted: %llu failures; instructions %llu -> %llu, gets %llu -> %llu, puts %llu -> %llu\n",
+                   (unsigned long long)fu->promote_fail, (unsigned long long)fu->st_before[0], (unsigned long long)fu->st_after[0],
+                   (unsigned long long)fu->st_before[1], (unsigned long long)fu->st_after[1], (unsigned long long)fu->st_before[2],
+                   (unsigned long long)fu->st_after[2]);
+        printf("[funit] lifted %zu functions: %llu guest instructions, %llu (%.1f %%) left to the interpreter\n", fu->irs.size(),
+               (unsigned long long)gi, (unsigned long long)ii, gi ? 100.0 * (double)ii / (double)gi : 0.0);
+        {  // the instructions the tests ran in the interpreter, by opcode (dynamic counts)
+            std::vector<std::pair<uint64_t, unsigned>> h;
+            uint64_t tot = 0;
+            for (unsigned q = 0; q < 8192; q++)
+                if (x86::funit::ir_interp_hist[q]) h.push_back({x86::funit::ir_interp_hist[q], q}), tot += x86::funit::ir_interp_hist[q];
+            std::sort(h.begin(), h.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+            printf("[funit] interpreted in the tests: %llu of %llu (%.1f %%)\n", (unsigned long long)tot,
+                   (unsigned long long)fu->insns, fu->insns ? 100.0 * (double)tot / (double)fu->insns : 0.0);
+            for (size_t q = 0; q < h.size() && q < 40; q++) {
+                x86::Insn x{};
+                x.op = h[q].second >> 3, x.reg = h[q].second & 7;
+                printf("[funit] interp %6llu %5.2f %%  op %03x /%u %s\n", (unsigned long long)h[q].first,
+                       100.0 * (double)h[q].first / (double)(fu->insns ? fu->insns : 1), x.op, x.reg, x86::op_name(x));
+            }
+        }
+        {  // executed IR ops per guest instruction (the tests)
+            using x86::funit::Op;
+            const double n = fu->insns ? (double)fu->insns : 1.0;
+            auto c = [](Op o) { return (double)x86::funit::ir_op_counts[(uint8_t)o]; };
+            double all = 0;
+            for (unsigned q = 0; q < 256; q++) all += (double)x86::funit::ir_op_counts[q];
+            all -= c(Op::Mark) + c(Op::Param);
+            printf("[funit] per guest instruction: ops %.2f, gets %.2f, puts %.2f, flags records %.2f, loads %.2f, stores %.2f\n",
+                   all / n, c(Op::Get) / n, c(Op::Put) / n, (c(Op::Flags) + c(Op::FlagsBits)) / n,
+                   (c(Op::Load) + c(Op::VLoad)) / n, (c(Op::Store) + c(Op::VStore)) / n);
+        }
+        {  // failed guards by opcode
+            uint64_t tot = 0;
+            std::vector<std::pair<uint64_t, unsigned>> h;
+            for (unsigned q = 0; q < 8192; q++)
+                if (x86::funit::ir_traps_hist[q]) h.push_back({x86::funit::ir_traps_hist[q], q}), tot += x86::funit::ir_traps_hist[q];
+            std::sort(h.begin(), h.end(), [](const auto &a, const auto &b) { return a.first > b.first; });
+            printf("[funit] guards failed in the tests: %llu\n", (unsigned long long)tot);
+            for (size_t q = 0; q < h.size() && q < 15; q++) {
+                x86::Insn x{};
+                x.op = h[q].second >> 3, x.reg = h[q].second & 7;
+                printf("[funit] trap %6llu  op %03x /%u %s\n", (unsigned long long)h[q].first, x.op, x.reg, x86::op_name(x));
+            }
+        }
+        for (auto &d : fu->details) printf("[funit] FAIL %s\n", d.c_str());
+    });
+}
+
 // ---------------------------------------------------------------- devices and switches from the environment
 void env_switches(olive::Machine &m, const Options &o)
 {
@@ -409,6 +1142,10 @@ void env_switches(olive::Machine &m, const Options &o)
     if (const char *tr = getenv("OLIVE_TRACE_RANGE")) trace_range(tr);
     if (const char *w = getenv("OLIVE_WATCH")) trace_watch(w);
     if (const char *tf = getenv("OLIVE_TRACE_FN")) trace_fn(tf);
+    if (const char *fp = getenv("OLIVE_FUNCPROF")) funcprof(fp);
+    if (const char *cwv = getenv("OLIVE_CALLWATCH")) callwatch(cwv);
+    if (const char *fc = getenv("OLIVE_FUNIT_CHECK")) funit_check(fc);
+    if (const char *jcv = getenv("OLIVE_JIT_CHECK")) jit_check(jcv);
     // OLIVE_VTXPROF: time the vertex stage (host ns)
     if (getenv("OLIVE_VTXPROF"))
         m.set_prof_clock(host_ns);
@@ -435,6 +1172,59 @@ void env_switches(olive::Machine &m, const Options &o)
     }
     // OLIVE_JIT: the x86 -> PowerPC JIT (PowerPC hosts, e.g. qemu-ppc)
     if (getenv("OLIVE_JIT")) printf("[host] JIT: %s\n", m.enable_jit() ? "on" : "unavailable");
+    if (getenv("OLIVE_FUNIT_COUNT") && *getenv("OLIVE_FUNIT_COUNT") && m.jit) m.jit->fu_count = true;  // JITIRC / JITGUARD at the end
+    if (const char *mk = getenv("OLIVE_MARKERS"))  // a title's own markers (comma list): their native groups on
+        if (m.jit) {
+            static std::string g_markers;
+            g_markers = std::string(",") + mk + ",";
+            olive::titles::apply_switches(*m.jit, [](const char *n) { return g_markers.find(std::string(",") + n + ",") != std::string::npos; });
+            if (g_markers.find(",xmvconv,") != std::string::npos) m.jit->native_switch("xmv", true);  // library natives
+            if (g_markers.find(",binkrows,") != std::string::npos) m.jit->native_switch("binkrow", true);
+            if (g_markers.find(",binkidct,") != std::string::npos) m.jit->native_switch("binkidct", true);
+            if (g_markers.find(",binkwait,") != std::string::npos) m.jit->native_switch("binkwait", true);
+            printf("[host] markers: %s\n", mk);
+        }
+    olive::g_index_ring = &m.gpu.idx_ring;  // D2: the draw-call natives' index ring (they run only when switched on)
+    if (getenv("OLIVE_NONATIVE") && m.jit) m.jit->native_on = false;  // as the run marker nonative: recognized routines run as guest code
+    if (getenv("OLIVE_SPINSKIP")) m.spin_skip = true, m.jit && (m.jit->spin_detect = true);  // as the marker spinskip (play timing)
+    if (getenv("OLIVE_NATIVECHECK") && m.jit) {  // as the marker nativecheck: NATCHECK lines at the end; a number = calls checked
+        m.jit->native_check = true;
+        m.jit->native_check_calls = (uint32_t)strtoul(getenv("OLIVE_NATIVECHECK"), nullptr, 10) > 1 ? (uint32_t)strtoul(getenv("OLIVE_NATIVECHECK"), nullptr, 10) : 0;
+    }
+    if (const char *off = getenv("OLIVE_NATIVEOFF"))  // as the run key nativeoff: natives off by name or group (comma list)
+        if (m.jit)
+            for (const char *p = off; *p;) {
+                const char *e = strchr(p, ',');
+                const std::string n(p, e ? (size_t)(e - p) : strlen(p));
+                if (!n.empty()) m.jit->native_switch(n, false);
+                p = e ? e + 1 : p + n.size();
+            }
+    // OLIVE_BINK=native | check: as the markers binknative / binkcheck (the Bink 1 build the XBE links, found at load;
+    // the decoder needs bink_native.cpp built with FFmpeg: tests/bink/qemu.sh)
+    if (const char *bk = getenv("OLIVE_BINK"))
+        if (m.jit) {
+            olive::bink::Config bc;
+            bc.check = !strcmp(bk, "check");
+            bc.resolve = [](const std::string &g) { return olive::kern::host_path_of(machine(), g); };
+            bc.clock_us = [] { return host_ns() / 1000; };
+            bc.open_bik = [] {  // a video joined mid-way (--load): the .bik the guest has open, the newest (as the Wii U)
+                std::string found;
+                unsigned n = 0;
+                for (auto &kv : machine().vfs.files) {
+                    const std::string &p = kv.second.host_path;
+                    if (kv.second.dir || p.size() < 4) continue;
+                    std::string ext = p.substr(p.size() - 4);
+                    for (auto &ch : ext) ch = (char)tolower((unsigned char)ch);
+                    if (ext == ".bik" && p != found) n++, found = p;
+                }
+                return found;
+            };
+            if (const char *sh = getenv("OLIVE_BINK_SHOW")) bc.show = (uint32_t)strtoul(sh, nullptr, 10);
+            olive::bink::configure(bc);
+            x86::hle::bink_set_hooks(&olive::bink::hooks());
+            m.jit->native_switch("bink", true);
+            printf("[host] bink: %s%s\n", bc.check ? "check" : "native", olive::bink::available() ? "" : " (a build without FFmpeg: the guest decodes)");
+        }
 }
 
 // OLIVE_PROFILE=N: from vblank N on, every thread's eip sampled each million instructions; the hottest addresses,
@@ -496,6 +1286,18 @@ void run_jit_stats(olive::Machine &m, uint64_t end)
 // the counters at the end of the run
 void end_report(olive::Machine &m)
 {
+    if (m.jit) m.jit->report_unit_counts([](const char *l) { printf("[jit] %s\n", l); });  // OLIVE_FUNIT_COUNT
+    if (m.jit) {  // item 7: the dispatcher's lookups by why it ran x (direct, map, none); map hits' direct slots
+        const x86::jit::Stats &t = m.jit->stats;
+        static const char *const wn[6] = {"slice", "static", "dynamic", "hot", "kcall", "interp"};
+        for (int i = 0; i < 6; i++)
+            printf("[jit] LOOKUP %-7s direct %llu map %llu none %llu\n", wn[i], (unsigned long long)t.lk_why[i][0],
+                   (unsigned long long)t.lk_why[i][1], (unsigned long long)t.lk_why[i][2]);
+        printf("[jit] LOOKUP map hits: collision %llu, empty or dropped %llu; dispatches %llu, kcalls %llu, interpreter steps %llu\n",
+               (unsigned long long)t.lk_coll, (unsigned long long)t.lk_stale, (unsigned long long)t.dispatches,
+               (unsigned long long)t.kcalls_fast, (unsigned long long)t.interp_steps);
+    }
+    for (uint32_t i = 0; i < x86::jit::g_natcheck_n; i++) printf("[jit] %s\n", x86::jit::g_natcheck_msg[i]);  // OLIVE_NATIVECHECK
     if (getenv("OLIVE_VTXPROF"))
         printf("[host] vertex stage split: fetch %.0f ns, transform %.0f ns per vertex\n",
                m.gpu.vertices ? (double)m.gpu.fetch_ticks / m.gpu.vertices : 0.0, m.gpu.vertices ? (double)m.gpu.program_ticks / m.gpu.vertices : 0.0);
@@ -504,6 +1306,23 @@ void end_report(olive::Machine &m)
                (unsigned long long)m.gpu.vertices, (unsigned long long)m.gpu.vp_vertices,
                (unsigned long long)(m.gpu.vp_vertices ? m.gpu.vp_insns / m.gpu.vp_vertices : 0), m.gpu.vertex_ticks / 1e6,
                m.gpu.vertices ? (double)m.gpu.vertex_ticks / m.gpu.vertices : 0.0);
+    if (m.jit && m.jit->funit && m.jit->profile) m.jit->funit_report([](const char *s) { printf("[jit] %s\n", s); });
+    if (m.jit && m.jit->funit)
+        printf("[jit] funit: %llu units (%llu basic blocks, %llu instructions, %llu not run left out), %llu aliases, %llu refused, "
+               "%zu entries seen, %zu hot\n",
+               (unsigned long long)m.jit->stats.units, (unsigned long long)m.jit->stats.unit_blocks,
+               (unsigned long long)m.jit->stats.unit_insns, (unsigned long long)m.jit->stats.unit_skipped_bbs,
+               (unsigned long long)m.jit->stats.unit_aliases, (unsigned long long)m.jit->stats.unit_refused, m.jit->fu_seeds_.size(),
+               m.jit->fu_hot_.size());
+    if (m.jit && m.jit->funit_ir) {
+        const uint32_t *w = m.jit->stats.unit_ir_why;
+        printf("[jit] funit ir: %llu units (%llu instructions); refused: entry hook %u, lift %u, promote %u, lower %u, backend %u, alloc %u, emit %u, decode %u\n",
+               (unsigned long long)m.jit->stats.unit_ir, (unsigned long long)m.jit->stats.unit_ir_insns, w[0], w[1], w[2], w[3], w[4], w[5], w[6], w[7]);
+        const uint64_t *t = m.jit->stats.unit_ir_ticks;
+        printf("[jit] funit ir time base ticks: scan %llu, lift %llu, verify %llu, promote %llu, lower %llu, backend %llu\n",
+               (unsigned long long)t[0], (unsigned long long)t[1], (unsigned long long)t[2], (unsigned long long)t[3],
+               (unsigned long long)t[4], (unsigned long long)t[5]);
+    }
     printf("[host] apu: %llu frames, %llu samples mixed, %llu non-zero, %zu voices seen\n", (unsigned long long)m.apu.frames_run(),
            (unsigned long long)m.apu.words, (unsigned long long)m.apu.nonzero, m.apu.voices_seen());
     printf("[host] apu capture: %llu jobs, %llu bytes, %llu runs not fitting, %llu bytes read live\n", (unsigned long long)m.apu.cap_jobs,
@@ -517,7 +1336,20 @@ void end_report(olive::Machine &m)
             printf("[host] method %04x %llu calls\n", top[i].second, (unsigned long long)top[i].first);
     }
     if (modestat) modestat_report();
+    if (gpustream) gpustream_report();
+    flipshot_report(m);
     if (texstat) texstat_report();
+    if (getenv("OLIVE_BINK")) {  // the native Bink path's lines and counters
+        for (std::string l; olive::bink::next_line(l);) printf("[host] %s\n", l.c_str());
+        olive::bink::Stats b;
+        olive::bink::stats(b);
+        printf("[host] bink: frames native %llu guest %llu | decoded %llu shown %llu (sequence %08x) dropped %llu | check frames %llu differ %llu | "
+               "restarts %llu errors %llu\n",
+               (unsigned long long)b.expands, (unsigned long long)b.guest, (unsigned long long)b.decoded, (unsigned long long)b.shown, b.shown_seq,
+               (unsigned long long)b.dropped, (unsigned long long)b.check_frames, (unsigned long long)b.check_bad,
+               (unsigned long long)b.restarts, (unsigned long long)b.errors);
+        olive::bink::shutdown();  // the decoder thread, before the exit
+    }
     printf("[host] gpu: %llu methods, %llu triangles, %llu pixels; pcm: %llu samples, hash %08x\n",
            (unsigned long long)m.gpu.methods, (unsigned long long)m.gpu.triangles, (unsigned long long)m.gpu.pixels,
            (unsigned long long)m.ac97.words, m.ac97.hash);
@@ -536,10 +1368,17 @@ int main(int argc, char **argv)
     m.log = log_line;
     if (nullhw || texstat || modestat) m.gpu.hw = &null_hw;
     env_switches(m, o);
+    if (gpustream) m.gpu.hw = &gpustream_hw;  // after env_switches (OLIVE_NULLHW sets its own there)
     set_vblank_hook(o);
     std::string err;
     if (!m.load_xbe(d.data(), d.size(), err)) { fprintf(stderr, "load failed: %s\n", err.c_str()); return 2; }
     if (!o.load_path.empty() && !m.load_state(o.load_path.c_str(), err)) { fprintf(stderr, "%s\n", err.c_str()); return 2; }
+    flipshot_setup(m);  // after the state: N counts from its flips
+    if (getenv("OLIVE_GPUSPLIT")) {  // after the state: the shadow starts as a copy of it
+        if (o.gpu_thread) { fprintf(stderr, "OLIVE_GPUSPLIT: not with the GPU thread\n"); return 2; }
+        m.gpu.split_enable_inline(split_shadow);
+        printf("[host] GPU split inline\n");
+    }
     const uint64_t base = m.instructions, end = base + o.limit * 1000000ull;
     std::thread gpu;
     if (o.gpu_thread) {

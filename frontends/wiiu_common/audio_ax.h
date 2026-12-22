@@ -6,7 +6,9 @@
 namespace audio_ax {
 constexpr int SOURCES = 2;  // 0: the APU mix (DirectSound titles), 1: AC97 PCM out
 enum { SRC_APU = 0, SRC_AC97 = 1 };
-bool init();                                               // after WHBProcInit
+// after WHBProcInit. core 0..2: AX initialised from a thread on that core (its interrupt thread and alarms run there;
+// a failed thread start falls back to the caller's core); -1: the caller's core. *ran_on: where it ran (-1: here)
+bool init(int core = -1, int *ran_on = nullptr);
 void shutdown();                                           // after ProcUI said exit (the foreground is released)
 void push(int source, const int16_t *data, size_t frames); // one producer thread per source; a full FIFO drops (counted)
 void set_limits(float min_ratio, float max_ratio);         // the playback ratio's range (default 0.99 .. 1.01)

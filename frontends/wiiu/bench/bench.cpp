@@ -1,6 +1,7 @@
 // The emulator thread's and the GPU threads' bench hooks (bench/bench.h): JIT profiles, the samplers, the card log,
 // the block bench, scripted input and the 5 s statistics
 #include "bench/internal.h"
+#include "bench/flush_at.h"
 
 static bool g_jitprof;                       // marker jitprof: block executions counted, hottest blocks reported
 static bool g_samp_wanted;                   // marker sampler (with the JIT): the PC sampler report is due
@@ -52,9 +53,27 @@ static void block_bench(olive::Machine &m)
     if (state == 1 && m.vblanks >= bench_at) state = 0, blockbench_run(m);
 }
 
+// run key jitflush=<seconds> (measurement): flush the JIT's code once, that long after the first guest slice, so
+// blocks and units compile again from what runs from then on (gameplay instead of the state load; bench/flush_at.h)
+static void jit_flush_at(olive::Machine &m)
+{
+    static bench_flush::FlushAt fa;
+    static uint64_t t0;
+    if (!t0) {
+        t0 = OSGetSystemTime();
+        const auto it = g_run_keys.find("jitflush");
+        fa.set(it == g_run_keys.end() || !m.jit ? nullptr : it->second.c_str());
+    }
+    const uint64_t ms = OSTicksToMilliseconds(OSGetSystemTime() - t0);
+    if (!fa.due(ms)) return;
+    m.jit->flush_all();
+    WHBLogPrintf("[olive] JITFLUSH at %llu ms (run key jitflush)", (unsigned long long)ms);
+}
+
 void bench::after_run(olive::Machine &m, uint64_t run_t0)
 {
     block_bench(m);
+    jit_flush_at(m);
     g_ps.run_ticks += OSGetSystemTime() - run_t0;
 }
 

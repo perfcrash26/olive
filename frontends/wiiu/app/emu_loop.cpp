@@ -18,6 +18,27 @@ static void engine_setup(olive::Machine &m)
     if (g_jit && m.jit->fastmem()) {  // unmapped window accesses resume in their slow paths
         OSSetExceptionCallbackEx(OS_EXCEPTION_MODE_GLOBAL_ALL_CORES, OS_EXCEPTION_TYPE_DSI, fastmem_dsi);
         WHBLogPrint("[olive] FASTMEM fault handler on");
+        if (marker("slowmirror")) {
+            m.jit->mirror_inline = false;
+            WHBLogPrint("[olive] FASTMEM mirror stores through C (slowmirror)");
+        }
+        // unmasked loads (kit nm1, docs/BENCHES.md: tier 1 +2.0 %, tier 2 +0.6 %); with window views tier 1 only (Jit::direct_default)
+        m.jit->fm_direct = x86::jit::Jit::direct_default(m.fast_mirror_hole, m.jit->views());
+        m.jit->fm_direct_t2 = x86::jit::Jit::direct_default_t2(m.jit->views());
+        // marker viewsdirect (A/B, checklist item 8): unmasked loads with window views too (stores there stay masked;
+        // mirror loads fault and are masked again, tests/ppc memfast nomask views); kit hp1 predates those fixes
+        if (marker("mirrorkeep")) {
+            m.jit->mirror_drop = false;
+            WHBLogPrint("[olive] FASTMEM mirror loads: patched only, no recompile (mirrorkeep)");
+        }
+        if (m.fast_mirror_hole && m.jit->views() && marker("viewsdirect")) {
+            m.jit->fm_direct = m.jit->fm_direct_t2 = true;
+            WHBLogPrint("[olive] FASTMEM loads unmasked with window views in tier 2 too (viewsdirect)");
+        }
+        WHBLogPrint(m.jit->fm_direct && !m.jit->fm_direct_t2 ? "[olive] FASTMEM loads unmasked in tier 1, masked in tier 2 (window views)"
+                    : m.jit->fm_direct ? "[olive] FASTMEM loads and stores unmasked"
+                    : !m.fast_mirror_hole ? "[olive] FASTMEM masked: the mirror's place is in use"
+                                          : "[olive] FASTMEM masked: window views (mirror stores would fault)");
         if (m.fast_window && !marker("nocodeprotect"))  // code granules read-only: bare fastmem stores
             WHBLogPrint(code_protect_on(m) ? "[olive] code protection on" : "[olive] code protection off: no fastmem stores (window)");
     }

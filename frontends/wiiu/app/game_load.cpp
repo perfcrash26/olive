@@ -2,6 +2,7 @@
 // for marker loadstate
 #include "app/app.h"
 #include "app/game_select.h"
+#include "bench/run_end.h"
 
 // a folder name from a file or run key: one path element, no ".."
 static bool plain_name(const std::string &s) { return !s.empty() && s.find('/') == std::string::npos && s.find("..") == std::string::npos; }
@@ -38,6 +39,9 @@ bool load_game(olive::Machine &m, bool &state_loaded)
         auto it = g_run_keys.find("state");
         if (it != g_run_keys.end() && plain_name(it->second)) state_path = g_save_dir + "/" + it->second;
     }
+    // state=boot: this run boots the game (no save state) in a kit whose runs load one
+    const auto st = g_run_keys.find("state");
+    const bool boot = olive::runend::boot_run(st == g_run_keys.end() ? nullptr : &st->second);
     std::vector<uint8_t> d;
     std::string err;
     if (marker("xberemap")) m.xbe_remap_force = 1;  // test: the XBE image on other pages for any title
@@ -56,7 +60,7 @@ bool load_game(olive::Machine &m, bool &state_loaded)
     }
     const bool loaded = olive::read_file(xbe_path, d) && m.load_xbe(d.data(), d.size(), err);
     // content marker "loadstate": start from state_path (a save state, e.g. made on the PC with olive_run --save-at)
-    if (loaded && marker("loadstate")) {
+    if (loaded && marker("loadstate") && !boot) {
         state_loaded = m.load_state(state_path.c_str(), err);
         if (state_loaded) WHBLogPrintf("[olive] state loaded: %s, vblank %llu", state_path.c_str(), (unsigned long long)m.vblanks);
         else WHBLogPrintf("[olive] load state %s: %s", state_path.c_str(), err.c_str());

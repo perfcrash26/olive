@@ -4,6 +4,9 @@
 // x87 fast path (X87FB, X87C). stats.cpp calls stats_cpu.
 #include "bench/internal.h"
 #include "bench/stats.h"
+#include <string.h>
+#include <algorithm>
+#include <vector>
 #include <map>
 #include "jit/x87/fast.h"
 #include "common/ledger.h"
@@ -24,6 +27,22 @@ static void stats_jit_blocks(olive::Machine &m, const x86::jit::Stats &st, const
     WHBLogPrintf("[olive] LOOKUP direct %llu, map %llu, none %llu", (unsigned long long)(st.lk_fast - plf),
                  (unsigned long long)(st.lk_map - plm), (unsigned long long)(st.lk_none - pln));
     plf = st.lk_fast, plm = st.lk_map, pln = st.lk_none;
+    {  // item 7: why the dispatcher ran (slice start, static exit not linked, dynamic exit, hot, kernel call, interpreter step):
+       // direct / map / none each; the map hits' direct slots (another eip / empty or dropped)
+        static uint64_t pw[6][3], pc, ps;
+        uint64_t d[6][3];
+        for (int i = 0; i < 6; i++)
+            for (int k = 0; k < 3; k++) d[i][k] = st.lk_why[i][k] - pw[i][k], pw[i][k] = st.lk_why[i][k];
+        WHBLogPrintf("[olive] LOOKUP why slice %llu/%llu/%llu static %llu/%llu/%llu dynamic %llu/%llu/%llu hot %llu/%llu/%llu "
+                     "kcall %llu/%llu/%llu interp %llu/%llu/%llu | map hits: collision %llu, empty %llu",
+                     (unsigned long long)d[0][0], (unsigned long long)d[0][1], (unsigned long long)d[0][2], (unsigned long long)d[1][0],
+                     (unsigned long long)d[1][1], (unsigned long long)d[1][2], (unsigned long long)d[2][0], (unsigned long long)d[2][1],
+                     (unsigned long long)d[2][2], (unsigned long long)d[3][0], (unsigned long long)d[3][1], (unsigned long long)d[3][2],
+                     (unsigned long long)d[4][0], (unsigned long long)d[4][1], (unsigned long long)d[4][2], (unsigned long long)d[5][0],
+                     (unsigned long long)d[5][1], (unsigned long long)d[5][2], (unsigned long long)(st.lk_coll - pc),
+                     (unsigned long long)(st.lk_stale - ps));
+        pc = st.lk_coll, ps = st.lk_stale;
+    }
     if (m.jit->profile) {  // the guest string-op histogram (jitprof runs): calls / KB per size bucket, movs and stos
         static uint64_t pc[2][8], pb[2][8], pa[2], pe[2][3];
         static const char *const bn[8] = {"0", "<16", "<64", "<256", "<1K", "<4K", "<16K", "big"};
@@ -58,6 +77,43 @@ static void stats_jit_code(olive::Machine &m, const x86::jit::Stats &st, const x
                  (unsigned long long)((st.code_bytes - pjs.code_bytes) >> 10), m.jit->code_area_size() >> 10,
                  (unsigned long long)(st.recompiles - prc), (unsigned long long)(st.flush_used >> 10), (unsigned long long)st.flush_blocks);
     prc = st.recompiles;
+    {
+        static uint64_t pt[6];
+        const uint64_t *t = st.unit_ir_ticks;
+        WHBLogPrintf("[olive] JITIR ms by stage: scan %llu lift %llu verify %llu promote %llu lower %llu backend %llu | units %llu"
+                     " | async installed %llu stale %llu, hot to installed avg %llu ms",
+                     (unsigned long long)OSTicksToMilliseconds(t[0] - pt[0]), (unsigned long long)OSTicksToMilliseconds(t[1] - pt[1]),
+                     (unsigned long long)OSTicksToMilliseconds(t[2] - pt[2]), (unsigned long long)OSTicksToMilliseconds(t[3] - pt[3]),
+                     (unsigned long long)OSTicksToMilliseconds(t[4] - pt[4]), (unsigned long long)OSTicksToMilliseconds(t[5] - pt[5]),
+                     (unsigned long long)st.unit_ir, (unsigned long long)st.unit_async, (unsigned long long)st.unit_stale,
+                     (unsigned long long)(st.unit_async ? OSTicksToMilliseconds(st.unit_async_lat / st.unit_async) : 0));
+        memcpy(pt, t, sizeof pt);
+        static uint64_t pw[6];
+        const uint64_t *wt = st.unit_ir_wticks;
+        if (wt[1] || wt[3])
+            WHBLogPrintf("[olive] JITIRWK worker ms: lift %llu verify %llu promote %llu lower %llu backend phases %llu",
+                         (unsigned long long)OSTicksToMilliseconds(wt[1] - pw[1]), (unsigned long long)OSTicksToMilliseconds(wt[2] - pw[2]),
+                         (unsigned long long)OSTicksToMilliseconds(wt[3] - pw[3]), (unsigned long long)OSTicksToMilliseconds(wt[4] - pw[4]),
+                         (unsigned long long)OSTicksToMilliseconds(st.unit_ir_wbticks[0] + st.unit_ir_wbticks[1] + st.unit_ir_wbticks[2] + st.unit_ir_wbticks[3] - pw[5]));
+        memcpy(pw, wt, sizeof pw);
+        pw[5] = st.unit_ir_wbticks[0] + st.unit_ir_wbticks[1] + st.unit_ir_wbticks[2] + st.unit_ir_wbticks[3];
+        static uint64_t pb[6];
+        const uint64_t *bt = st.unit_ir_bticks;
+        WHBLogPrintf("[olive] JITIRB backend ms: layout %llu liveness %llu fuse %llu allocate %llu emit %llu rest %llu",
+                     (unsigned long long)OSTicksToMilliseconds(bt[0] - pb[0]), (unsigned long long)OSTicksToMilliseconds(bt[1] - pb[1]),
+                     (unsigned long long)OSTicksToMilliseconds(bt[2] - pb[2]), (unsigned long long)OSTicksToMilliseconds(bt[3] - pb[3]),
+                     (unsigned long long)OSTicksToMilliseconds(bt[4] - pb[4]), (unsigned long long)OSTicksToMilliseconds(bt[5] - pb[5]));
+        memcpy(pb, bt, sizeof pb);
+        const uint64_t *sw = st.unit_ir_stubw;
+        WHBLogPrintf("[olive] JITIRW words %llu, out of line: slow memory %llu, trap %llu, kind3 %llu, interp %llu, budget %llu",
+                     (unsigned long long)st.unit_ir_words, (unsigned long long)(sw[0] + sw[1]), (unsigned long long)sw[2],
+                     (unsigned long long)sw[3], (unsigned long long)sw[4], (unsigned long long)sw[5]);
+    }
+    m.jit->report_unit_counts([](const char *l) { WHBLogPrintf("[olive] %s", l); });  // fu_count: JITIRC, JITGUARD
+    WHBLogPrintf("[olive] JITDROP drops +%llu: by a write %llu (units %llu), replaced by a unit's alias %llu, aliases with their unit %llu",
+                 (unsigned long long)(st.invalidations - pjs.invalidations), (unsigned long long)(st.drop_write - pjs.drop_write),
+                 (unsigned long long)(st.drop_write_units - pjs.drop_write_units), (unsigned long long)(st.drop_replaced - pjs.drop_replaced),
+                 (unsigned long long)(st.drop_alias - pjs.drop_alias));
     WHBLogPrintf("[olive] CMPFOLLOW (H1, totals) side jccs compiled %llu, probing blocks %llu, decided taken %llu fall-through %llu neither %llu",
                  (unsigned long long)st.cmp_side, (unsigned long long)st.cmp_probe, (unsigned long long)st.cmp_decided[0],
                  (unsigned long long)st.cmp_decided[1], (unsigned long long)st.cmp_decided[2]);
@@ -146,6 +202,16 @@ static void stats_fallbacks(const x86::jit::Stats &st, x86::jit::Stats &pjs)
                       (tf[i].second & 1) ? "m" : "", (unsigned)tf[i].first);
     WHBLogPrintf("%s", fb);
     memcpy(pjs.fallback_forms, st.fallback_forms, sizeof pjs.fallback_forms);
+    // item 5: the x87 register forms by instruction (d9/6.2 = fptan: op / reg . rm)
+    tf.clear();
+    for (uint32_t f = 0; f < 8 * 64; f++)
+        if (st.fallback_x87r[f] != pjs.fallback_x87r[f]) tf.push_back({st.fallback_x87r[f] - pjs.fallback_x87r[f], f});
+    std::sort(tf.rbegin(), tf.rend());
+    k = snprintf(fb, sizeof fb, "[olive] FALLBACK x87 forms:");
+    for (size_t i = 0; i < tf.size() && i < 12; i++)
+        k += snprintf(fb + k, sizeof fb - k, " %02x/%u.%u:%u", 0xD8 + (tf[i].second >> 6), (tf[i].second >> 3) & 7, tf[i].second & 7, (unsigned)tf[i].first);
+    WHBLogPrintf("%s", fb);
+    memcpy(pjs.fallback_x87r, st.fallback_x87r, sizeof pjs.fallback_x87r);
     static bool told;
     if (!told && x86::jit::g_x87_fast_sqrt_selftest >= 0) {
         told = true;

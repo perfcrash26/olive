@@ -8,8 +8,10 @@
 // with gaps. A full FIFO drops the newest samples (counted; the pacing rebase keeps the emulator from sprinting).
 #include "audio_ax.h"
 #include "audio_stretch.h"
+#include "on_core.h"
 
 #include <coreinit/cache.h>
+#include <coreinit/thread.h>
 #include <sndcore2/core.h>
 #include <sndcore2/device.h>
 #include <sndcore2/voice.h>
@@ -210,7 +212,30 @@ namespace audio_ax {
 void set_limits(float min_ratio, float max_ratio) { MIN_RATIO = min_ratio, MAX_RATIO = max_ratio; }
 void set_stretch(bool on) { stretch_on = on; if (!on) MIN_RATIO = 0.97f; }
 
-bool init()
+namespace {
+int ax_core = -1;  // the core AX was initialised on (-1: the caller's)
+
+// on_core spawner: a thread on that core runs the job; waits for it
+bool spawn_on(int core, on_core::Job *job)
+{
+    static OSThread t;
+    alignas(16) static uint8_t stack[16 * 1024];
+    static const OSThreadAttributes aff[3] = {OS_THREAD_ATTRIB_AFFINITY_CPU0, OS_THREAD_ATTRIB_AFFINITY_CPU1,
+                                              OS_THREAD_ATTRIB_AFFINITY_CPU2};
+    if (core > 2) return false;
+    auto entry = [](int, const char **argv) -> int {
+        on_core::job_entry((on_core::Job *)argv);
+        return 0;
+    };
+    if (!OSCreateThread(&t, entry, 0, (char *)job, stack + sizeof stack, sizeof stack, 16, aff[core])) return false;
+    OSSetThreadName(&t, "olive AX init");
+    OSResumeThread(&t);
+    int r;
+    OSJoinThread(&t, &r);
+    return true;
+}
+
+bool init_here()
 {
     AXInitParams init;
     memset(&init, 0, sizeof init);
@@ -258,16 +283,33 @@ bool init()
     return true;
 }
 
-void shutdown()
+bool quit_here()
 {
-    if (!ax_ready) return;
-    ax_ready = false;
     AXDeregisterAppFrameCallback(frame_callback);
     for (int ch = 0; ch < 2; ch++) {
         AXSetVoiceState(voice[ch], AX_VOICE_STATE_STOPPED);
         AXFreeVoice(voice[ch]);
     }
     AXQuit();
+    return true;
+}
+}  // namespace
+
+bool init(int core, int *ran_on)
+{
+    int on;
+    const bool ok = on_core::run(core, init_here, spawn_on, &on);
+    ax_core = on;
+    if (ran_on) *ran_on = on;
+    return ok;
+}
+
+void shutdown()
+{
+    if (!ax_ready) return;
+    ax_ready = false;
+    int on;
+    on_core::run(ax_core, quit_here, spawn_on, &on);  // AXQuit on the core AX was initialised on
     for (int ch = 0; ch < 2; ch++) free(ring[ch]);
     for (int s = 0; s < SOURCES; s++) free(fifo[s]);  // (Fifo and Stretch are trivially destructible)
     free(stretch);

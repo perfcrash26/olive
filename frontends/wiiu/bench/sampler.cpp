@@ -1,5 +1,6 @@
 // The guest and GPU-thread PC samplers (content marker sampler) and their reports
 #include "bench/internal.h"
+#include "bench/off_cpu.h"
 
 // ---- guest sampler (content marker "sampler", stage 4 groundwork): a 1 kHz alarm set from the emulator thread
 // fires on its core and notes the host address the emulator was interrupted at, so the hot path pays nothing.
@@ -23,6 +24,28 @@ uint32_t *g_stk;
 // X-form accesses on the fastmem window (rA = r29, the offset in rB) give the guest address directly. Bit 31: a store,
 // bit 30: the access was the previous instruction, 0: no guest access there
 uint32_t *g_sthr, *g_sea;
+// off-CPU (kit offcpu): a sample that is not the emulator thread also records where that thread is (bench/off_cpu.h):
+// its state, saved srr0 / lr and the first return address in our code on its stack; g_off_at: the sample's index
+static const uint32_t OFF_MAX = 128 * 1024;
+olive::offcpu::Rec *g_off;
+uint32_t *g_off_at;
+volatile uint32_t g_noff;
+static void sample_off_cpu(const OSContext *c, uint32_t n)
+{
+    const uint32_t k = g_noff;
+    if (!g_off || k >= OFF_MAX) return;
+    OSThread *t = g_emu_os_thread;
+    olive::offcpu::Rec &r = g_off[k];
+    r.srr0 = t->context.srr0, r.lr = t->context.lr, r.ctx = (uint32_t)(uintptr_t)c;
+    r.state = olive::offcpu::state_kind((uint32_t)t->state);
+    const uint32_t a = (uint32_t)(uintptr_t)t->stackStart, b = (uint32_t)(uintptr_t)t->stackEnd;
+    uint32_t lr[12];
+    const int m = olive::offcpu::walk(t->context.gpr[1], std::min(a, b), std::max(a, b), lr, 12,
+                                      [](uint32_t p) { return *(const uint32_t *)(uintptr_t)p; });
+    r.ours = olive::offcpu::first_ours(lr, m);
+    g_off_at[k] = n;
+    g_noff = k + 1;
+}
 static uint32_t sample_ea(const OSContext *c, uint32_t pc)
 {
     for (int back = 0; back < 2; back++) {
@@ -46,6 +69,7 @@ void samp_cb(OSAlarm *, OSContext *c)
     const uint32_t n = g_nsamp;
     if (n < SAMP_MAX) {
         g_samples[2 * n] = c->srr0, g_samples[2 * n + 1] = (c->lr & ~1u) | (emu ? 1u : 0u);
+        if (!emu && g_emu_os_thread) sample_off_cpu(c, n);
         if (g_sthr) {
             olive::Machine *m = g_m;
             g_sthr[n] = emu && m && m->cur ? m->cur->ethread : 0;
@@ -71,6 +95,7 @@ void sampler_start()
     if (!g_samples) return;
     g_stk = (uint32_t *)calloc(STK_MAX, STK_W * 4);
     g_sthr = (uint32_t *)calloc(SAMP_MAX, 4), g_sea = (uint32_t *)calloc(SAMP_MAX, 4);
+    g_off = (olive::offcpu::Rec *)calloc(OFF_MAX, sizeof(olive::offcpu::Rec)), g_off_at = (uint32_t *)calloc(OFF_MAX, 4);
     g_emu_os_thread = OSGetCurrentThread();
     OSCreateAlarm(&g_samp_alarm);
     OSSetPeriodicAlarm(&g_samp_alarm, OSGetTime() + OSMillisecondsToTicks(1), OSMicrosecondsToTicks(1000), samp_cb);
@@ -214,7 +239,8 @@ static void sample_threads(olive::Machine &m, uint32_t n)
     enum { K_STATE, K_CHECK, K_GMEM, K_OTHERMEM, K_FP, K_BRANCH, K_ALU, K_N };
     static const char *const kn[K_N] = {"state ld/st (r31 Cpu, r27 ctx)", "store check (r28 page table)", "guest memory (r29 / r11 / r12 base)",
                                         "other memory", "FP", "branch", "integer ALU"};
-    uint32_t kk[K_N] = {};
+    uint32_t kk[K_N] = {}, kir[K_N] = {}, ir_body = 0, ir_stub = 0;
+    std::map<uint32_t, std::pair<uint32_t, uint32_t>> ir_units;  // R12: IR unit entry -> samples in its bodies, stubs
     for (uint32_t i = 0; i < n; i++) {
         const uint32_t pc = g_samples[2 * i], lr = g_samples[2 * i + 1];
         if (!(lr & 1)) { other_pc[pc & ~15u]++; continue; }
@@ -232,6 +258,10 @@ static void sample_threads(olive::Machine &m, uint32_t n)
         else if (op == 16 || op == 18 || op == 19) k = K_BRANCH;
         else k = K_ALU;
         kk[k]++;
+        uint32_t ue = 0;
+        const int part = m.jit->code_part(pc, ue);
+        if (part == 2) ir_body++, kir[k]++, ir_units[ue].first++;
+        else if (part == 3) ir_stub++, ir_units[ue].second++;
     }
     WHBLogPrintf("[olive] SAMPLE threads: emulator thread %llu permille, other threads on core 1 %llu permille | generated code (emulator) %llu, of it in poll blocks %llu",
                  pct(emu), pct(n - emu), pct(gen_emu), pct(poll));
@@ -249,6 +279,23 @@ static void sample_threads(olive::Machine &m, uint32_t n)
         int k = snprintf(b, sizeof b, "[olive] SAMPLE ppc kinds in generated code (permille of all samples):");
         for (int i = 0; i < K_N; i++) k += snprintf(b + k, sizeof b - k, " %s %llu,", kn[i], pct(kk[i]));
         WHBLogPrintf("%s", b);
+    }
+    if (ir_body + ir_stub) {  // R12: inside IR units
+        char b[400];
+        int k = snprintf(b, sizeof b, "[olive] SAMPLE IR units: bodies %llu permille, stubs %llu | ppc kinds in IR bodies:", pct(ir_body), pct(ir_stub));
+        for (int i = 0; i < K_N; i++) k += snprintf(b + k, sizeof b - k, " %s %llu,", kn[i], pct(kir[i]));
+        WHBLogPrintf("%s", b);
+        std::vector<std::pair<uint32_t, uint32_t>> v;
+        for (auto &kv : ir_units) v.push_back({kv.second.first + kv.second.second, kv.first});
+        std::sort(v.rbegin(), v.rend());
+        for (size_t i = 0; i < v.size() && i < 40; i += 8) {
+            int q = snprintf(b, sizeof b, "[olive] SAMPLE IR top units (entry-end:body/stubs)");
+            for (size_t j = i; j < v.size() && j < i + 8; j++)
+                q += snprintf(b + q, sizeof b - q, " %08x-%08x:%u/%u", v[j].second, m.jit->unit_end(v[j].second), ir_units[v[j].second].first,
+                              ir_units[v[j].second].second);
+            WHBLogPrintf("%s", b);
+            OSSleepTicks(OSMillisecondsToTicks(20));
+        }
     }
 }
 
@@ -395,6 +442,49 @@ static void sample_sections(olive::Machine &m, uint32_t n, const std::map<uint32
     WHBLogPrintf("%s", b);
 }
 
+// 3.1 (tier-2 plan): samples per code word in the dumped blocks (t1dump ranges, funitdump units; the run's dump lines
+// map each word to its guest instruction); a sample in an emulator function whose lr is in a dumped block charges the
+// calling word (lr - 4: the bctrl / bl of a helper). Lines: sampw / samph tier-1 blocks, sampi / samphi IR units (a
+// unit and a tier-1 block can share an eip)
+static void sample_words(olive::Machine &m, uint32_t n)
+{
+    if (!m.jit || (m.jit->t1dump.empty() && m.jit->fu_dump.empty())) return;
+    std::map<std::pair<uint32_t, uint32_t>, uint32_t> at[2], helper[2];  // [ir] (block eip, word) -> samples
+    uint32_t t[8] = {};  // emu, sel tier 1, sel IR, other tier 1, other IR, helper from sel, helper from other gen, other C / OS
+    for (uint32_t i = 0; i < n; i++) {
+        const uint32_t pc = g_samples[2 * i], lr = g_samples[2 * i + 1];
+        if (!(lr & 1)) continue;
+        t[0]++;
+        uint32_t eip, w;
+        bool ir, sel;
+        if (m.jit->code_word(pc, eip, w, ir, sel)) {
+            t[sel ? (ir ? 2 : 1) : (ir ? 4 : 3)]++;
+            if (sel) at[ir][{eip, w}]++;
+        } else if (m.jit->code_word((lr & ~1u) - 4, eip, w, ir, sel)) {
+            t[sel ? 5 : 6]++;
+            if (sel) helper[ir][{eip, w}]++;
+        } else t[7]++;
+    }
+    WHBLogPrintf("[olive] [sampw] totals emu %u | dumped tier 1 %u, dumped IR %u | other tier 1 %u, other IR %u | helpers called from dumped %u, "
+                 "from other generated %u | other emulator / OS %u", t[0], t[1], t[2], t[3], t[4], t[5], t[6], t[7]);
+    auto dump = [](const std::map<std::pair<uint32_t, uint32_t>, uint32_t> &h, const char *tag) {
+        char b[300];
+        int k = 0;
+        uint32_t cur = 0, cnt = 0;
+        for (auto &kv : h) {
+            if (cnt == 12 || (cnt && kv.first.first != cur)) { WHBLogPrintf("%s", b); OSSleepTicks(OSMillisecondsToTicks(2)); cnt = 0; }
+            if (!cnt) k = snprintf(b, sizeof b, "[olive] [%s] %08x", tag, cur = kv.first.first);
+            k += snprintf(b + k, sizeof b - k, " %u:%u", kv.first.second, kv.second);
+            cnt++;
+        }
+        if (cnt) WHBLogPrintf("%s", b);
+    };
+    dump(at[0], "sampw");
+    dump(at[1], "sampi");
+    dump(helper[0], "samph");
+    dump(helper[1], "samphi");
+}
+
 // inside live blocks: by guest opcode, and the cold / slow paths and block entries
 static void sample_ops(olive::Machine &m, uint32_t n)
 {
@@ -485,6 +575,46 @@ static void sample_os_time(olive::Machine &m, uint32_t n)
     WHBLogPrintf("%s", b);
 }
 
+// off-CPU report: SAMPLE offcpu (states), offours (state @ first return address in our code: map with the .elf),
+// offpc (where the emulator thread stopped: map with SAMPLE osx), offctx (whose context the core was in: thread names
+// where the context is an OSThread's), offtime (per 5 s: off-CPU permille, of it ready / waiting / running)
+static void sample_off_cpu_report(uint32_t n)
+{
+    using namespace olive::offcpu;
+    const uint32_t k = g_noff;
+    if (!g_off || !n) return;
+    Tally t;
+    for (uint32_t i = 0; i < k; i++) t.add(g_off[i]);
+    WHBLogPrintf("[olive] SAMPLE offcpu %u of %u samples (at most %u kept): ready %u, waiting %u, running %u, none %u, other %u",
+                 (unsigned)k, (unsigned)n, (unsigned)OFF_MAX, (unsigned)t.by_state[ST_READY], (unsigned)t.by_state[ST_WAITING], (unsigned)t.by_state[ST_RUNNING],
+                 (unsigned)t.by_state[ST_NONE], (unsigned)t.by_state[ST_OTHER]);
+    char b[400];
+    int w = snprintf(b, sizeof b, "[olive] SAMPLE offours");
+    for (auto &e : Tally::top(t.by_ours, 24)) {
+        w += snprintf(b + w, sizeof b - w, " %s@%08x:%u", state_name[e.second.first], (unsigned)e.second.second, (unsigned)e.first);
+        if (w > 300) WHBLogPrintf("%s", b), w = snprintf(b, sizeof b, "[olive] SAMPLE offours");
+    }
+    WHBLogPrintf("%s", b);
+    w = snprintf(b, sizeof b, "[olive] SAMPLE offpc");
+    for (auto &e : Tally::top(t.by_srr0, 16)) w += snprintf(b + w, sizeof b - w, " %08x:%u", (unsigned)e.second, (unsigned)e.first);
+    WHBLogPrintf("%s", b);
+    for (auto &e : Tally::top(t.by_ctx, 8)) {
+        OSThread *th = (OSThread *)(uintptr_t)e.second;  // the context is the first member of an OSThread
+        const char *name = th && th->tag == OS_THREAD_TAG ? OSGetThreadName(th) : nullptr;
+        WHBLogPrintf("[olive] SAMPLE offctx %08x:%u %s", (unsigned)e.second, (unsigned)e.first, name ? name : "(not a thread)");
+    }
+    w = snprintf(b, sizeof b, "[olive] SAMPLE offtime (per 5 s: off permille ready/waiting/running)");
+    for (uint32_t s0 = 0, i = 0; s0 < n; s0 += 5000) {
+        const uint32_t s1 = std::min<uint32_t>(n, s0 + 5000);
+        uint32_t st[ST_N] = {}, all = 0;
+        for (; i < k && g_off_at[i] < s1; i++) all++, st[g_off[i].state]++;
+        const uint32_t d = s1 - s0;
+        w += snprintf(b + w, sizeof b - w, " %u:%u/%u/%u", all * 1000 / d, st[ST_READY] * 1000 / d, st[ST_WAITING] * 1000 / d, st[ST_RUNNING] * 1000 / d);
+        if (w > 330) WHBLogPrintf("%s", b), w = snprintf(b, sizeof b, "[olive] SAMPLE offtime");
+    }
+    WHBLogPrintf("%s", b);
+}
+
 // Lines for offline mapping (raw counts out of the total): our code in 64-byte buckets (map with the .elf;
 // sampler_start is the anchor), the OS by pc and by caller (lr: inside our code, the function that called it),
 // guest blocks by eip, and the code area split into live blocks / dropped blocks / trampoline / other.
@@ -516,7 +646,9 @@ void sampler_report(olive::Machine &m)
     sample_guest_data(m, n);
     sample_sections(m, n, blocks);
     sample_ops(m, n);
-    log_top(blocks, "blocks", 200);
+    sample_words(m, n);
+    // run key sampleblocks=<n>: how many of the most-sampled blocks to list (default 200; the full tail for coverage)
+    log_top(blocks, "blocks", g_run_keys.count("sampleblocks") ? strtoul(g_run_keys["sampleblocks"].c_str(), nullptr, 10) : 200);
     sample_block_cycles(m, blocks);
     sample_lib_blocks(m, blocks);
     log_top(host, "host64", 640);  // most of the histogram, not only the top
@@ -524,5 +656,6 @@ void sampler_report(olive::Machine &m)
     log_top(os_lr, "oslr", 40);
     log_top(host_lr, "ourlr", 40);
     sample_os_time(m, n);
+    sample_off_cpu_report(n);
     gsampler_report();
 }

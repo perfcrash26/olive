@@ -18,7 +18,7 @@ static void log_line(const char *s)
 
 int main(int argc, char **argv)
 {
-    if (argc < 3) { fprintf(stderr, "usage: olive_gate content-dir work-dir [-v] [-e interp|jit] [gate...]\n"); return 2; }
+    if (argc < 3) { fprintf(stderr, "usage: olive_gate content-dir work-dir [-v] [-e interp|jit|tier2] [gate...]\n"); return 2; }
     std::string content = argv[1], work = argv[2];
     std::vector<std::string> only;
     std::string engine = "interp";

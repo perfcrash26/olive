@@ -122,8 +122,8 @@ static void stats_fastmem(olive::Machine &m)
     if (!(m.jit && m.jit->fastmem())) return;
     static uint32_t pf;
     const uint32_t f = g_fastmem_faults;
-    WHBLogPrintf("[olive] FASTMEM %u faults, %u fast sites, %llu MMIO sites patched", (unsigned)(f - pf), (unsigned)m.jit->fault_sites(),
-                 (unsigned long long)m.jit->stats.mmio_patches);
+    WHBLogPrintf("[olive] FASTMEM %u faults, %u fast sites, %llu MMIO sites patched, %u loads masked again", (unsigned)(f - pf), (unsigned)m.jit->fault_sites(),
+                 (unsigned long long)m.jit->stats.mmio_patches, (unsigned)m.jit->masked_again());
     pf = f;
 }
 
