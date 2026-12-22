@@ -39,6 +39,8 @@ out=$(tests/tools/run.sh framecompare 2>&1 | grep -E "^FRAMECOMPARE: ")  # D1d: 
 check "tools framecompare" "$out" "FRAMECOMPARE: PASS"
 out=$(tests/frameshot/run.sh 2>&1 | tail -1)  # D1d: the flip's colour surface kept (FrameShot) and read back by frame-compare
 check "frameshot" "$out" "^FRAMESHOT: PASS"
+out=$(tests/pvideo/run.sh 2>&1 | tail -1)  # the video overlay registers (STOP releases the buffers; EnableOverlay(FALSE) ends)
+check "pvideo" "$out" "pvideo: PASS"
 out=$(tests/indexring/run.sh 2>&1 | tail -1)  # D2: the host index ring (order, wrap, full, sequence, threads; TSan)
 check "indexring" "$out" "^INDEXRING: PASS"
 out=$(tests/ppc/run.sh encodings 2>&1 | tail -1)
