@@ -268,6 +268,13 @@ const void *Jit::native_fn(int idx) const
 {
     return idx >= 0 && (size_t)idx < natives_.size() ? (const void *)natives_[(size_t)idx].fn : nullptr;
 }
+// installed, switched on or off: blocks take the same shape either way, so a run's slices end at the same instructions
+bool Jit::native_jump_target(uint32_t eip) const
+{
+    for (const NativeDesc &d : natives_)
+        if (d.eip == eip && (d.flags & NATIVE_JUMP_TARGET)) return true;
+    return false;
+}
 int Jit::native_index(uint32_t eip) const
 {
     if (!native_on || !mem_) return -1;

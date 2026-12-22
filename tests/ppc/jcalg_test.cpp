@@ -396,6 +396,57 @@ static void real_blocks(const std::string &games)
     snprintf(w, sizeof w, "JIT with the native on, 4 blocks: same output, registers and count; tokens in the native %llu of %llu", (unsigned long long)tok_jit,
              (unsigned long long)tok_slices);
     check(!bad && tok_jit * 10 >= tok_slices * 9, w, bad ? " -- first: " + first : "");
+    // slices: the JIT with the native installed but off, and on: every run() of the same budget ends at the same
+    // instruction and eip (the same block shapes: a slice's last block overruns alike), the same output
+    jit::NativeDesc d[1];
+    hle::jcalg_native_descs(hle::jcalg_build(), rd, nullptr, d);
+    bad = 0, first.clear();
+    unsigned slices = 0;
+    for (size_t k = 0; k < at.size() && k < 3; k++) {
+        const size_t len = std::min<size_t>(f.size() - at[k], 0x40000);
+        std::vector<uint64_t> seq[2];
+        std::vector<uint8_t> out[2];
+        for (int on = 0; on < 2; on++) {
+            jit::Jit *K = new jit::Jit();
+            if (!K->init(mm, ram, 0, RAM, 8u << 20)) return check(false, "JIT init");
+            K->install_natives(d, 1);
+            if (on) K->native_switch("jcalg", true);
+            memset(ram + SRC, 0, 0x80000), memcpy(ram + SRC, &f[at[k]], len);
+            memset(ram + DST, 0xcc, 0x80000);
+            ram[RET] = 0x0F, ram[RET + 1] = 0x0B;
+            Cpu c{};
+            c.reset();
+            c.mem = &mm;
+            c.r[ESP] = SP, c.eip = g_head - hle::JCALG_HEAD, c.eflags = 2;
+            st32(ram + SP, RET), st32(ram + SP + 4, SRC), st32(ram + SP + 8, DST);
+            uint64_t g = 0x1234567;
+            for (int i = 0; c.fault == Fault::None && c.eip != RET && i < 200000; i++) {
+                g = g * 6364136223846793005ull + 1442695040888963407ull;
+                const uint32_t q = i % 3 == 0 ? 20000 : 50 + (uint32_t)(g >> 33) % 5000;
+                const uint64_t ran = K->run(c, q);
+                seq[on].push_back(ran << 32 | c.eip);
+            }
+            out[on].assign(ram + DST, ram + DST + 0x80000);
+            delete K;
+        }
+        slices += (unsigned)seq[0].size();
+        std::string dd;
+        if (seq[0] != seq[1]) {
+            size_t i = 0;
+            while (i < seq[0].size() && i < seq[1].size() && seq[0][i] == seq[1][i]) i++;
+            char x[96];
+            snprintf(x, sizeof x, " slice %zu: off %llu at %08x, on %llu at %08x", i, i < seq[0].size() ? (unsigned long long)(seq[0][i] >> 32) : 0ull,
+                     i < seq[0].size() ? (unsigned)seq[0][i] : 0u, i < seq[1].size() ? (unsigned long long)(seq[1][i] >> 32) : 0ull,
+                     i < seq[1].size() ? (unsigned)seq[1][i] : 0u);
+            dd += x;
+        }
+        if (out[0] != out[1]) dd += " output";
+        if (!dd.empty() && !bad++) first = "block " + std::to_string(k) + ":" + dd;
+    }
+    snprintf(w, sizeof w, "JIT slices (random budgets), native installed off vs on, 3 blocks: %u slices end alike, same output", slices);
+    check(!bad, w, bad ? " -- first: " + first : "");
+    delete J;  // the deep tests' JIT is gone with its natives (K was the last one run)
+    J = nullptr;
 }
 
 static void one(const char *xbe, const std::string &dir, uint32_t want, bool deep)

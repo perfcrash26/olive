@@ -546,7 +546,7 @@ bool Compiler::decode_block()
             const uint32_t target = it.next + (it.in.imm_size == 1 ? (uint32_t)(int32_t)(int8_t)it.in.imm : it.in.imm);
             bool seen = target == b->eip;
             for (auto &x : items) seen |= x.eip == target;
-            if (const int ni = j.native_index(target); ni >= 0 && (j.native_desc(ni).flags & NATIVE_JUMP_TARGET)) seen = true;  // the native's own block
+            if (j.native_jump_target(target)) seen = true;  // the native's own block (also while it is off: the same block shapes)
             const uint8_t *th = c.mem->translate(target, 15);
             Insn tin;
             if (!seen && th && th >= j.ram_ && th + 15 <= j.ram_ + j.ram_size_ && decode(th, 15, tin) == DecodeResult::OK) {

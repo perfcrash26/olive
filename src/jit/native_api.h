@@ -23,7 +23,8 @@ using NativeFn = uint32_t (*)(Cpu &c, uint32_t budget);
 enum : uint32_t {
     NATIVE_NOT_EXACT = 1,    // API-level, not bit-exact: never compared with the interpreter (nativecheck)
     NATIVE_DEFAULT_OFF = 2,  // off unless its group or name is switched on (Jit::native_switch)
-    NATIVE_JUMP_TARGET = 4,  // at a loop head that jmps reach: a superblock never follows a jmp into it (each pass enters)
+    NATIVE_JUMP_TARGET = 4,  // at a loop head that jmps reach: a superblock never follows a jmp into it (each pass enters);
+                             // installed but off, the same (block shapes, and so where a slice's last block ends, stay)
 };
 
 // one native routine. group: a dotted switch family (e.g. "title", "title.sub", "bink"); switching a group

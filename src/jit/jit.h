@@ -231,6 +231,7 @@ public:
     bool native_all = false;  // isolation harness (bench_blocks): every installed native regardless of the switches
     int native_exclude = -1;  // isolation harness: this installed native off
     int native_index(uint32_t eip) const;  // the installed routine for a block at eip (address + bytes), or -1
+    bool native_jump_target(uint32_t eip) const;  // an installed native flagged NATIVE_JUMP_TARGET is here (on or off)
     void native_deps(int idx, std::vector<std::pair<uint32_t, uint32_t>> &deps) const;  // code a native depends on (RAM offsets)
     unsigned x87_inline_mask = 15; // inline x87 forms outside runs (env OLIVE_JIT_X87INL: 1 fld m32, 2 m64, 4 reg moves, 8 arith;
                                    // 15 default: console -2 % in both titles' kits, no code churn; 0 for the C path)
