@@ -49,8 +49,9 @@ add_library(olive_machine STATIC ${OLIVE_machine} ${OLIVE_gate})
 target_compile_options(olive_machine PRIVATE ${OLIVE_CXX})
 target_link_libraries(olive_machine PUBLIC olive_jit olive_gpu)
 
-# FFmpeg (libavcodec with the `bink` decoder, libavutil; LGPL 2.1+) for the native Bink path, when the build image has
-# it (docker/Dockerfile). Without it bink_native.cpp builds its stub.
+# FFmpeg (libavcodec with the `bink` decoder, and `wmv2` when the image was built with it; libavutil; LGPL 2.1+) for
+# the native Bink and XMV paths, when the build image has it (docker/Dockerfile). Without it both build their stubs;
+# without wmv2 xmv_native refuses every frame.
 option(OLIVE_FFMPEG "native Bink video through FFmpeg when the libraries are found" ON)
 if(OLIVE_FFMPEG)
     find_library(OLIVE_AVCODEC_LIB avcodec)
@@ -59,7 +60,8 @@ if(OLIVE_FFMPEG)
 endif()
 if(OLIVE_FFMPEG AND OLIVE_AVCODEC_LIB AND OLIVE_AVUTIL_LIB AND OLIVE_AVCODEC_INC)
     message(STATUS "olive: FFmpeg ${OLIVE_AVCODEC_LIB}: native Bink available (marker binknative)")
-    set_source_files_properties(${OLIVE_ROOT}/src/host/bink/bink_native.cpp PROPERTIES COMPILE_DEFINITIONS OLIVE_FFMPEG=1)
+    set_source_files_properties(${OLIVE_ROOT}/src/host/bink/bink_native.cpp ${OLIVE_ROOT}/src/host/xmv/xmv_native.cpp
+                                PROPERTIES COMPILE_DEFINITIONS OLIVE_FFMPEG=1)
     target_include_directories(olive_gpu PRIVATE ${OLIVE_AVCODEC_INC})
     target_link_libraries(olive_gpu PUBLIC ${OLIVE_AVCODEC_LIB} ${OLIVE_AVUTIL_LIB} m)
 else()
