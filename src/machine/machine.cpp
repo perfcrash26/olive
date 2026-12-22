@@ -607,6 +607,9 @@ void Machine::run_slice(Thread *next, uint64_t (*clk)())
 {
     const uint32_t SLICE = 20000;
     x86::Cpu &c = next->cpu;
+    // the TSC is the machine's: guest time (733 MHz, KeQueryPerformanceCounter's clock), not this thread's own
+    // instruction count (a thread that slept would see time stand still; the XDK movie player paces by RDTSC)
+    c.tsc = instructions;
     for (uint32_t i = 0; i < SLICE && !stopped && cur == next && next->wait == Thread::Wait::None && !next->terminated;) {
         // the JIT runs up to the end of the slice or the next fault (kernel thunk); the interpreter one step
         uint64_t n = 1;
