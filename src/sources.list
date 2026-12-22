@@ -49,6 +49,7 @@ jit src/hle/bink_rows
 jit src/hle/bink_idct
 jit src/hle/bink_wait
 jit src/hle/xmv_natives
+jit src/hle/jcalg_natives
 jit src/hle/crt_msvc
 jit src/titles/registry
 jit src/titles/mvc2/natives
