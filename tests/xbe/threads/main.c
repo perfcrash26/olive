@@ -51,6 +51,20 @@ int main(void)
     DbgPrint("threads: shared %ld order %08lx codes %lu\n", (long)shared, (unsigned long)order_hash, (unsigned long)codes);
     DbgPrint("threads: spin %08x %08x %08x %08x\n", (unsigned)spin_sum[0], (unsigned)spin_sum[1], (unsigned)spin_sum[2],
              (unsigned)spin_sum[3]);
+    // RDTSC is the machine's clock for every thread (733 MHz, KeQueryPerformanceCounter's): across a 20 ms Sleep it
+    // advances ~20 ms (the wake lands just under), not by the few instructions this thread ran (movie players pace
+    // their frames by it)
+    uint32_t lo0, hi0, lo1, hi1;
+    __asm__ volatile("rdtsc" : "=a"(lo0), "=d"(hi0));
+    const ULONGLONG q0 = KeQueryPerformanceCounter();
+    Sleep(20);
+    __asm__ volatile("rdtsc" : "=a"(lo1), "=d"(hi1));
+    const ULONGLONG q1 = KeQueryPerformanceCounter();
+    const uint64_t dt = (((uint64_t)hi1 << 32) | lo1) - (((uint64_t)hi0 << 32) | lo0), dq = q1 - q0;
+    const uint64_t ms = KeQueryPerformanceFrequency() / 1000;
+    const int ok = dt >= 19 * ms && dt <= dq + ms && dq <= dt + ms;
+    DbgPrint("threads: tsc %s (%lu us, counter %lu us)\n", ok ? "follows guest time" : "BAD", (unsigned long)(dt * 1000 / ms),
+             (unsigned long)(dq * 1000 / ms));
     DbgPrint("threads: DONE\n");
     HalReturnToFirmware(HalQuickRebootRoutine);
     return 0;
