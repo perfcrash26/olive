@@ -410,6 +410,7 @@ static void real_blocks(const std::string &games)
             jit::Jit *K = new jit::Jit();
             if (!K->init(mm, ram, 0, RAM, 8u << 20)) return check(false, "JIT init");
             K->install_natives(d, 1);
+            K->overrun = true;  // as the machine runs: a slice's last block runs whole, so block shapes decide where it ends
             if (on) K->native_switch("jcalg", true);
             memset(ram + SRC, 0, 0x80000), memcpy(ram + SRC, &f[at[k]], len);
             memset(ram + DST, 0xcc, 0x80000);
@@ -443,7 +444,7 @@ static void real_blocks(const std::string &games)
         if (out[0] != out[1]) dd += " output";
         if (!dd.empty() && !bad++) first = "block " + std::to_string(k) + ":" + dd;
     }
-    snprintf(w, sizeof w, "JIT slices (random budgets), native installed off vs on, 3 blocks: %u slices end alike, same output", slices);
+    snprintf(w, sizeof w, "JIT slices (random budgets, overrun as in the machine), native installed off vs on, 3 blocks: %u slices end alike, same output", slices);
     check(!bad, w, bad ? " -- first: " + first : "");
     delete J;  // the deep tests' JIT is gone with its natives (K was the last one run)
     J = nullptr;
