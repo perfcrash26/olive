@@ -22,6 +22,18 @@ The app is `out/olive.wuhb`. A published build has no logging:
 docker run --rm -v "$PWD:/src" -e RELEASE=1 -e VERSION=Exp5 olive-wiiu tools/build-app.sh olive "" "olive Exp5"
 ```
 
+## Testing
+
+Two more images, built once from the repo root:
+
+```
+docker build -t olive-x86test tests        # x86 oracle and host tests
+docker build -t olive-ppctest tests/ppc    # PowerPC cross compiler + qemu-ppc: JIT tests
+```
+
+`tools/check-all.sh` runs every gate (it must print PASS before a commit). One JIT test alone:
+`tests/ppc/run.sh <mode>` (modes listed at the top of the script).
+
 ## Installing
 
 Requires a Wii U running Aroma and your own Xbox games, extracted from the disc. No Xbox BIOS is needed.
