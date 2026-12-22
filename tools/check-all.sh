@@ -158,6 +158,8 @@ out=$(tests/ppc/run.sh jcalg "$G" 2>&1 | grep -E "^JCALG: ")  # the JCALG1 loop 
 check "ppc jcalg" "$out" "^JCALG: PASS"
 out=$(tests/ppc/run.sh xmvchk "$G" 2>&1 | grep -E "^XMVCHK: ")  # the X2a frame decode detector and compare
 check "ppc xmvchk" "$out" "^XMVCHK: PASS"
+out=$(tests/ppc/run.sh xmvnat "$G" 2>&1 | grep -E "^XMVNAT: ")  # the X2b frame decode site, native and JIT path
+check "ppc xmvnat" "$out" "^XMVNAT: PASS"
 out=$(tests/ppc/run.sh gates -e jit 2>&1 | grep -E "SUITE")
 check "ppc gates" "$out" "SUITE 35/35 passed"
 # the gate programs on tier 2: entries hot after 2 runs, so nearly every function goes through the IR (~1,700 units);
