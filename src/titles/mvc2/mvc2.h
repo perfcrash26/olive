@@ -19,6 +19,25 @@ uint32_t native_mvxform(Cpu &c, uint32_t budget);        // 4x4 transform 0x1efc
 uint32_t native_mvxform_thunk(Cpu &c, uint32_t budget);  // its jmp thunk 0x1eead0
 uint32_t native_mvftol(Cpu &c, uint32_t budget);         // _ftol 0x278dbc
 uint32_t native_mvrot3(Cpu &c, uint32_t budget);         // 3x3 rotation 0x1ef9c0
+// natives_d3d.cpp (batch 3)
+uint32_t native_mvconsts(Cpu &c, uint32_t budget);   // push-buffer constant runs 0x287810
+uint32_t native_mvcombkey(Cpu &c, uint32_t budget);  // register-combiner input byte 0x2906f0
+uint32_t native_mvxpose(Cpu &c, uint32_t budget);    // SSE 4x4 transpose 0x2128a5
+uint32_t native_mvpscomb(Cpu &c, uint32_t budget);   // register combiners of the texture stages 0x290790
+uint32_t native_mvidxcopy(Cpu &c, uint32_t budget);  // DrawIndexedVertices: index copy loop 0x287390
+uint32_t native_mvvtxcopy(Cpu &c, uint32_t budget);  // DrawVerticesUP: vertex gather loop 0x2871ec
+extern const uint32_t g_consts_range[1][3], g_combkey_range[2][3], g_xpose_range[1][3];
+extern const uint32_t g_pscomb_ranges[4][3], g_idxcopy_range[1][3], g_vtxcopy_range[1][3];
+// setvs.cpp: routines of the SetVertexShader tree on their own (batch 3)
+uint32_t native_mvcblock(Cpu &c, uint32_t budget);  // constants header + block 0x288040
+uint32_t native_mvupload(Cpu &c, uint32_t budget);  // program upload 0x287e00
+uint32_t native_mvview(Cpu &c, uint32_t budget);    // viewport / transform words 0x2843a0
+uint32_t native_mvsettex(Cpu &c, uint32_t budget);  // SetTexture 0x286690
+uint32_t native_mvsetpal(Cpu &c, uint32_t budget);  // SetPalette 0x286840
+uint32_t native_mvfog(Cpu &c, uint32_t budget);     // constants + fog state 0x28be20 (fog off)
+uint32_t native_mvdirty(Cpu &c, uint32_t budget);   // dirty-state dispatcher 0x28cce0, to its first other update
+extern const uint32_t g_cblock_ranges[3][3], g_upload_ranges[3][3], g_view_ranges[2][3];
+extern const uint32_t g_settex_range[1][3], g_setpal_range[1][3], g_dirty_ranges[5][3];
 // setvs.cpp
 uint32_t native_mvsetvs(Cpu &c, uint32_t budget);  // SetVertexShader 0x288130 + call tree
 extern const uint32_t g_setvs_ranges[9][3];        // that call tree: {lo, hi, FNV-1a}

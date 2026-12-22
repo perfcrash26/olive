@@ -707,6 +707,301 @@ struct SetVs : SetVsCore {
         exit_eip = to;
         return true;
     }
+
+    // ---- batch 3 only: routines outside SetVertexShader's tree, over the same model
+    bool addm(uint32_t ip, uint32_t a, uint32_t v)  // add dword [a], v
+    {
+        if (!wok(a, 4)) return stop(ip);
+        const uint32_t o_ = L(a);
+        S(a, o_ + v);
+        f_add(o_, v);
+        n++;
+        return true;
+    }
+    bool f286690(uint32_t ra)  // D3DDevice_SetTexture(stage, texture), stdcall; freeing a texture is the guest's
+    {
+        uint32_t m;
+        CK(budget_ok(0x286690));
+        f_sub(esp, 8), esp -= 8, x();
+        CK(push(0x286693, ebx));
+        CK(push(0x286694, ebp));
+        CK(ld(0x286695, ebp, 0x2930f8));
+        CK(push(0x28669b, esi));
+        CK(ld(0x28669c, esi, esp + 0x18));
+        CK(ld(0x2866a0, eax, ebp + esi * 4 + 0xb38));
+        f_logic32(eax), x();
+        CK(st(0x2866a9, esp + 0xc, ebp));
+        CK(st(0x2866ad, esp + 0x10, eax));
+        x();  // je
+        if (eax) {
+            CK(ld(0x2866b3, ecx, ebp + 0x2c));
+            CK(ld(0x2866b6, edx, eax));
+            f_add(edx, 0xfff80000), edx += 0xfff80000, x();
+            CK(st(0x2866be, eax + 8, ecx));
+            ecx = edx, x();
+            f_logic32(ecx & 0x78ffff), x();
+            CK(st(0x2866c9, eax, edx));
+            x();  // jne
+            if (!(ecx & 0x78ffff)) return stop(0x2866cd);
+        }
+        CK(ld(0x2866d3, ebx, esp + 0x1c));
+        f_logic32(ebx), x();
+        CK(st(0x2866d9, ebp + esi * 4 + 0xb38, ebx));
+        x();  // jne
+        if (!ebx) {
+            CK(ld(0x2866e2, eax, ebp));
+            CK(cmprm(0x2866e5, eax, ebp + 4, m));
+            x();  // jb
+            if (!(eax < m)) return stop(0x2866ea);
+            edx = esi, x();
+            f_shl(edx, 6), edx <<= 6, x();
+            f_add(edx, 0x41b0c), edx += 0x41b0c, x();
+            CK(st(0x2866fa, eax, edx));
+            CK(st(0x2866fc, eax + 4, 0));
+            f_add(eax, 8), eax += 8, x();
+            CK(st(0x286706, ebp, eax));
+            CK(st(0x286709, ebp + esi * 4 + 0xc, 0x80000000));
+            CK(ld(0x286711, eax, 0x292c58));
+            CK(pop(0x286716, esi));
+            eax |= 0x4800, f_logic32(eax), x();
+            CK(pop(0x28671c, ebp));
+            CK(st(0x28671d, 0x292c58, eax));
+            CK(pop(0x286722, ebx));
+            f_add(esp, 8), esp += 8, x();
+            return ret(0x286726, ra, 8);
+        }
+        CK(addm(0x286729, ebx, 0x80000));
+        CK(ld(0x28672f, eax, ebp));
+        CK(cmprm(0x286732, eax, ebp + 4, m));
+        x();  // jb
+        if (!(eax < m)) return stop(0x286737);
+        CK(ld(0x28673c, ecx, ebx + 0xc));
+        CK(ld(0x28673f, edx, ebx + 4));
+        CK(push(0x286742, edi));
+        edi = esi + 0x206c, x();
+        f_shl(edi, 6), edi <<= 6, x();
+        CK(st(0x28674c, eax, edi));
+        CK(st(0x28674e, eax + 4, edx));
+        CK(st(0x286751, eax + 8, ecx));
+        CK(ld(0x286754, ecx, ebx + 0x10));
+        f_logic32(ecx), x();
+        edi = eax + 0xc, x();
+        x();  // je
+        if (ecx) {  // a linear texture: pitch and size
+            if (!rok(ebx + 0x13, 1)) return stop(0x28675e);
+            edx = R[o(ebx + 0x13)], x();
+            eax = ecx, x();
+            f_shr(ecx, 12), ecx >>= 12, x();
+            eax &= 0xfff, f_logic32(eax), x();
+            ecx &= 0xfff, f_logic32(ecx), x();
+            f_inc(eax), eax++, x();
+            f_inc(ecx), ecx++, x();
+            CK(st(0x286774, esp + 0x1c, ecx));
+            f_inc(edx), edx++, x();
+            ecx = esi, x();
+            f_shl(ecx, 6), ecx <<= 6, x();
+            ebp = ecx + 0x41b10, x();
+            f_shl(edx, 6), edx <<= 6, x();
+            CK(st(0x286787, edi, ebp));
+            CK(ld(0x286789, ebp, esp + 0x10));
+            f_shl(edx, 16), edx <<= 16, x();
+            f_add(ecx, 0x41b1c), ecx += 0x41b1c, x();
+            CK(st(0x286796, edi + 4, edx));
+            CK(st(0x286799, edi + 8, ecx));
+            CK(ld(0x28679c, ecx, esp + 0x1c));
+            f_shl(eax, 16), eax <<= 16, x();
+            eax |= ecx, f_logic32(eax), x();
+            CK(st(0x2867a5, edi + 0xc, eax));
+            f_add(edi, 0x10), edi += 0x10, x();
+        }
+        CK(ld(0x2867ab, ebx, ebx + 0xc));
+        CK(ld(0x2867ae, ecx, ebp + esi * 4 + 0xc));
+        eax = ebx, x();
+        eax &= 0x20f4, f_logic32(eax), x();
+        f_sub(ecx, eax), x();
+        x();  // je
+        if (ecx != eax) {
+            f_logic8((eax >> 8) & 0x20), x();
+            x();  // je
+            if (eax & 0x2000) {
+                ebx &= 0xff00, f_logic32(ebx), x();
+                eax &= 0xffffdfff, f_logic32(eax), x();
+                f_sub(ebx, 0x2a00), x();
+                x();  // jb
+                if (ebx >= 0x2a00) {
+                    f_sub(ebx, 0x3100), x();
+                    x();  // ja
+                    if (ebx <= 0x3100) eax |= 0x40000000, f_logic32(eax), x();
+                }
+            }
+            CK(st(0x2867e2, ebp + esi * 4 + 0xc, eax));
+            CK(ld(0x2867e6, ecx, 0x292c58));
+            CK(ld(0x2867ec, eax, esp + 0x14));
+            ecx |= 0x4000, f_logic32(ecx), x();
+            f_logic32(eax), x();
+            CK(st(0x2867f8, 0x292c58, ecx));
+            x();  // jne
+            if (!eax) {
+                CK(ld(0x286800, eax, ebp + esi * 4 + 0x35c));
+                f_shl(esi, 6), esi <<= 6, x();
+                f_add(esi, 0x41b0c), esi += 0x41b0c, x();
+                CK(st(0x286810, edi, esi));
+                CK(st(0x286812, edi + 4, eax));
+                CK(ld(0x286815, eax, 0x292c58));
+                f_add(edi, 8), edi += 8, x();
+                eax |= 0x800, f_logic32(eax), x();
+                CK(st(0x286822, 0x292c58, eax));
+            }
+        }
+        CK(st(0x286827, ebp, edi));
+        CK(pop(0x28682a, edi));
+        CK(pop(0x28682b, esi));
+        CK(pop(0x28682c, ebp));
+        CK(pop(0x28682d, ebx));
+        f_add(esp, 8), esp += 8, x();
+        return ret(0x286831, ra, 8);
+    }
+    bool f286840(uint32_t ra)  // D3DDevice_SetPalette(stage, palette), stdcall; freeing a palette is the guest's
+    {
+        uint32_t m;
+        CK(budget_ok(0x286840));
+        CK(push(0x286840, ebx));
+        CK(push(0x286841, esi));
+        CK(ld(0x286842, esi, 0x2930f8));
+        CK(push(0x286848, edi));
+        CK(ld(0x286849, edi, esp + 0x10));
+        CK(ld(0x28684d, eax, esi + edi * 4 + 0xb48));
+        f_logic32(eax), x();
+        x();  // je
+        if (eax) {
+            CK(ld(0x286858, ecx, esi + 0x2c));
+            CK(st(0x28685b, eax + 8, ecx));
+            CK(ld(0x28685e, eax, esi + edi * 4 + 0xb48));
+            CK(ld(0x286865, edx, eax));
+            f_add(edx, 0xfff80000), edx += 0xfff80000, x();
+            ecx = edx, x();
+            f_logic32(ecx & 0x78ffff), x();
+            CK(st(0x286875, eax, edx));
+            x();  // jne
+            if (!(ecx & 0x78ffff)) return stop(0x286879);
+        }
+        CK(ld(0x28687f, ebx, esp + 0x14));
+        f_logic32(ebx), x();
+        CK(st(0x286885, esi + edi * 4 + 0xb48, ebx));
+        x();  // je
+        if (ebx) {
+            CK(push(0x28688e, ebp));
+            CK(ld(0x28688f, ebp, ebx));
+            f_add(ebp, 0x80000), ebp += 0x80000, x();
+            eax = ebp, x();
+            f_shr(eax, 28), eax >>= 28, x();
+            CK(st(0x28689c, ebx, ebp));
+            CK(ld(0x28689e, ecx, esi + 4));
+            ebp = eax, x();
+            CK(ld(0x2868a3, eax, esi));
+            m = ecx, f_sub(eax, m), x();
+            x();  // jb
+            if (!(eax < m)) return stop(0x2868a9);
+            CK(ld(0x2868ae, ebx, ebx + 4));
+            f_shl(edi, 6), edi <<= 6, x();
+            ebx |= ebp, f_logic32(ebx), x();
+            f_add(edi, 0x41b20), edi += 0x41b20, x();
+            CK(st(0x2868bc, eax, edi));
+            CK(st(0x2868be, eax + 4, ebx));
+            f_add(eax, 8), eax += 8, x();
+            CK(st(0x2868c4, esi, eax));
+            CK(pop(0x2868c6, ebp));
+        }
+        CK(pop(0x2868c7, edi));
+        CK(pop(0x2868c8, esi));
+        CK(pop(0x2868c9, ebx));
+        return ret(0x2868ca, ra, 8);
+    }
+    bool f28be20(uint32_t ra)  // (device), stdcall: the constants, then the fog state; fog on is the guest's
+    {
+        uint32_t m;
+        CK(budget_ok(0x28be20));
+        f_sub(esp, 8), esp -= 8, x();
+        CK(push(0x28be23, esi));
+        CK(ld(0x28be24, esi, esp + 0x10));
+        ecx = esi, x();
+        CK(call(0x28be2a, 0x28be2f));
+        CK(f288040(0x28be2f));
+        CK(budget_ok(0x28be2f));
+        CK(ld(0x28be2f, eax, 0x292fd0));
+        f_logic32(eax), x();
+        x();  // je
+        if (eax) return stop(0x28be3c);
+        CK(ld(0x28bf93, eax, esi));
+        CK(cmprm(0x28bf95, eax, esi + 4, m));
+        x();  // jb
+        if (!(eax < m)) return stop(0x28bf9a);
+        CK(st(0x28bf9f, eax, 0x402a4));
+        CK(st(0x28bfa5, eax + 4, 0));
+        CK(ld(0x28bfac, ecx, esi + 0x36c));
+        f_logic32(ecx), x();
+        x();  // je
+        if (ecx) {
+            CK(ld(0x28bfb6, ecx, esi + 0x370));
+            f_logic32(ecx), x();
+            x();  // je
+            if (ecx) {
+                f_add(eax, 8), eax += 8, x();
+                CK(st(0x28bfc3, esi, eax));
+                CK(pop(0x28bfc5, esi));
+                f_add(esp, 8), esp += 8, x();
+                return ret(0x28bfc9, ra, 4);
+            }
+        }
+        CK(ld(0x28bfcc, edx, 0x292ffc));
+        ecx = 0, f_logic32(0), x();
+        f_logic32(edx), x();
+        ecx = edx != 0, x();
+        CK(st(0x28bfd9, eax + 8, 0x80288));
+        f_add(eax, 0x14), eax += 0x14, x();
+        ecx = ecx * 2 + 0xc, x();
+        CK(st(0x28bfe7, eax - 8, ecx));
+        CK(st(0x28bfea, eax - 4, 0x1c80));
+        CK(st(0x28bff1, esi, eax));
+        CK(pop(0x28bff3, esi));
+        f_add(esp, 8), esp += 8, x();
+        return ret(0x28bff7, ra, 4);
+    }
+    bool f28cce0(uint32_t ra)  // the dirty-state dispatcher: runs to the first update it has to call (0x28be20: inside)
+    {
+        CK(budget_ok(0x28cce0));
+        CK(push(0x28cce0, ebx));
+        CK(ld(0x28cce1, ebx, 0x292c58));
+        f_logic8((ebx >> 8) & 1), x();
+        CK(push(0x28ccea, esi));
+        CK(ld(0x28cceb, esi, 0x2930f8));
+        x();
+        if (ebx & 0x100) return stop(0x28ccf3);
+        f_logic8((ebx >> 8) & 8), x(), x();
+        if (ebx & 0x800) return stop(0x28ccfe);
+        f_logic8((ebx >> 8) & 0x40), x(), x();
+        if (ebx & 0x4000) return stop(0x28cd0c);
+        f_logic8(ebx & 0xf), x(), x();
+        if (ebx & 0xf) return stop(0x28cd17);
+        f_logic8((ebx >> 8) & 0x20), x(), x();
+        if (ebx & 0x2000) {
+            CK(push(0x28cd23, esi));
+            CK(call(0x28cd24, 0x28cd29));
+            CK(f28be20(0x28cd29));
+            CK(budget_ok(0x28cd29));
+        }
+        f_logic8((ebx >> 8) & 4), x(), x();
+        if (ebx & 0x400) return stop(0x28cd2e);
+        f_logic8((ebx >> 8) & 0x10), x(), x();
+        if (ebx & 0x1000) return stop(0x28cd39);
+        f_logic8((ebx >> 8) & 2), x(), x();
+        if (ebx & 0x200) return stop(0x28cd44);
+        ebx &= 0xc0000070, f_logic32(ebx), x();
+        CK(pop(0x28cd51, esi));
+        CK(st(0x28cd52, 0x292c58, ebx));
+        CK(pop(0x28cd58, ebx));
+        return ret(0x28cd59, ra, 0);
+    }
 };
 #undef CK
 // fix 2: flattened (every SetVs member inlined, nothing takes its address), so its fields live in registers
@@ -740,6 +1035,39 @@ uint32_t native_mvsetvs(Cpu &c, uint32_t budget)
     g_setvs_tb[0] += setvs_tb() - t0;
     return n;
 }
+
+// batch 3: single routines of the tree as natives of their own (group mv.batch3), over the same model: done, or
+// stopped at an unmodelled instruction with the exact guest state there
+const uint32_t g_cblock_ranges[3][3] = {{0x288040, 0x288130, 0xa35cc47au}, {0x287810, 0x287878, 0x55a5d39du}, {0x289890, 0x2898d4, 0xc3e138afu}};
+const uint32_t g_upload_ranges[3][3] = {{0x287e00, 0x287ee0, 0x1348fcbcu}, {0x287760, 0x287810, 0x6fec54c4u}, {0x289890, 0x2898d4, 0xc3e138afu}};
+const uint32_t g_view_ranges[2][3] = {{0x2843a0, 0x284585, 0x1ed73239u}, {0x283830, 0x283955, 0xe32e2929u}};
+const uint32_t g_settex_range[1][3] = {{0x286690, 0x286834, 0xbeafd5c7u}}, g_setpal_range[1][3] = {{0x286840, 0x2868cd, 0x34ce6679u}};
+const uint32_t g_dirty_ranges[5][3] = {{0x28cce0, 0x28cd5a, 0x0b34be5eu}, {0x28be20, 0x28bffa, 0x6361bfc4u}, {0x288040, 0x288130, 0xa35cc47au},
+                                       {0x287810, 0x287878, 0x55a5d39du}, {0x289890, 0x2898d4, 0xc3e138afu}};  // (mvfog: from the second on)
+template <bool (SetVs::*F)(uint32_t)> static uint32_t tree_native(Cpu &c, uint32_t budget)
+{
+    if (budget < 700) return 0;
+    const uint8_t *g = c.mem->translate(0x2930f8, 4), *sp = c.mem->translate(c.r[ESP] & 0x7FFFFFFFu, 4);
+    if (c.mem->code_size < 0x300000 || !g || !sp || sp != g - 0x2930f8 + (c.r[ESP] & 0x7FFFFFFFu)) return 0;
+    double svbuf[8];
+    SetVs s(c, const_cast<uint8_t *>(g) - 0x2930f8, budget, svbuf);
+    const uint32_t D = ld32(g), ret = ld32(sp);
+    if (D && s.rok(D, 4)) s.window(0, ld32(s.R + (D & 0x7FFFFFFFu)), 0x1000);
+    s.window(1, c.r[ESP] - 0x200, 0x208);
+    s.window(2, D, 0x1900);
+    s.window(3, 0x291000, 0x5000);
+    (s.*F)(ret);
+    s.sync();
+    c.eip = s.stopped ? s.exit_eip : ret;
+    return s.n;
+}
+uint32_t native_mvcblock(Cpu &c, uint32_t budget) { return tree_native<&SetVs::f288040>(c, budget); }
+uint32_t native_mvupload(Cpu &c, uint32_t budget) { return tree_native<&SetVs::f287e00>(c, budget); }
+uint32_t native_mvview(Cpu &c, uint32_t budget) { return tree_native<&SetVs::f2843a0>(c, budget); }
+uint32_t native_mvsettex(Cpu &c, uint32_t budget) { return tree_native<&SetVs::f286690>(c, budget); }
+uint32_t native_mvsetpal(Cpu &c, uint32_t budget) { return tree_native<&SetVs::f286840>(c, budget); }
+uint32_t native_mvfog(Cpu &c, uint32_t budget) { return tree_native<&SetVs::f28be20>(c, budget); }
+uint32_t native_mvdirty(Cpu &c, uint32_t budget) { return tree_native<&SetVs::f28cce0>(c, budget); }
 
 #if !OLIVE_RELEASE  // release builds: no report lines (TitleProfile::report stays null)
 // the SETVS lines (cumulative): calls and early stops by guest address, the time by phase and by callee

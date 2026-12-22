@@ -12,15 +12,18 @@ Everything olive knows about this game alone. Generic code reaches it only throu
 
 ## Settings
 
-- Natives on by default: matmul4, svsc4, transpose4 (group `d3d`), xg_dq, xg_wd (group `xg`). Off: run key
+- Natives on by default: matmul4, mvmatmulb, svsc4 (group `d3d`; transpose4 off), xg_dq, xg_wd (group `xg`). Off: run key
   `nativeoff=<name or group>`.
 - Marker `mvnative`: batch 2 on (off by default: console kits Y / Z +3 % slower, `_ftol` diverges).
 - Marker `setvs`: the SetVertexShader routine on (B1; off by default: kits SV1 / SV2 +4.0 / +4.2 %).
-- API skips (run key `apiskip=<bits>`; default 4 | 256 = 260):
+- API skips (run key `apiskip=<bits>`; default 4 | 256 | 1024 | 2048 = 3332):
   - 4 `svs`: SetVertexShader with the handle the device holds (default: kit AS1 -6.8 %, display hashes identical);
   - 256 `287ee0-same`: 0x287ee0 when its inputs repeat (default: kit t287k -6.1 %, every hash identical);
+  - 1024 `288040-same`: the viewport / fixed-program commit 0x288040 when its inputs repeat; 2048 `comb-same`: the
+    combiner compiler 0x290790, with the memo at the flush's return 0x28cd05 (both default: kit d1a 12-17, tier 1 52.5 / 52.2 ->
+    55.2 / 55.1 fps_win, tier 2 42.4 -> 44.7, +5.4 % each, every console hash identical; agent M's 12-06 kit on the old JIT: -0.5 / -0.9 %);
   - ceilings, TIMING ONLY (draws go missing): 8 Draw A (0x2870f0), 16 Draw B (0x287250), 32 0x287ee0 always,
-    64 SetVertexShader always.
+    64 SetVertexShader always, 512 0x288040 always.
 - Marker `trapnowait` (D1 experiment, not a default): its signal-only traps are parameter 5 and command 1
   (`signal_traps` in profile.cpp).
 - The Cemu gate (`tools/check-all.sh`) runs this game: kit `games/mvc2-rtton`, display hash@361 0adcc758 or

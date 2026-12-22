@@ -1,0 +1,116 @@
+# Guest routines for tests/ppc/run.sh blockcheck <default.xbe> @<this file>: tier 1, tier 2 and the natives against the
+# interpreter on the same states. One line per routine: <eip> <args> [option...] (tests/ppc/jit_block_check.cpp).
+# A new native, or a routine worked on for speed, gets its line here first.
+#
+# natives
+2127a7 oab expect=leaf                                                  # matmul4
+287cc0 - ecx=4 edx=@2 293100=@4 293104=03f0f000                         # svsc4
+2890c0 oab expect=leaf                                                  # transpose4 (out, header, in)
+1eead0 oab                                                              # mvxform_thunk
+1efcc0 oab expect=leaf                                                  # mvxform
+1ef9c0 oab expect=leaf                                                  # mvrot3
+278dbc - x87=1                                                          # mvftol
+283830 ab 2930f8=@8                                                     # mvviewport
+2b1ec6 - exit=2b1f63 ebp=@32+c esi=@64 edi=@128 edx=40 ebx=0 ecx=0 @32=ffffff00 @32+4=fffffc00 @32+8=300 @32+20=c00 rnd:@64:1000   # xg_dq
+2b304a - exit=2b3117 ebp=@32+10 esi=@64 edi=@128 edx=20 ebx=0 ecx=0 @32=20 @32+c=4 @32+10=4 @32+48=c0 @32+4c=300 @32+70=4 @32+74=0 @32+7c=ffffffc0 @32+84=ffffff00 @32+8c=@64 rnd:@64:1000   # xg_wd
+28cde1 - exit=28ce0f ebp=@2 edx=0 ecx=@8 3fe0010=@32 rnd:@32:1100:7 rnd:295148:60   # mvattr1
+28ce20 - exit=28ce68 ebp=@2 ebx=0 edi=41720 ecx=@8 3fe0010=@32 rnd:@32:1100:7 rnd:295148:60 295150=@9 295168=@10 295180=@11 295198=@12 29515c=0 295174=0 29518c=0 2951a4=0   # mvattr2
+# batch 3 (natives_d3d.cpp, setvs.cpp, hle/xdk_d3d.cpp)
+28a440 oab expect=leaf                                                  # mvmatmulb
+2128a5 oa expect=leaf                                                   # mvxpose
+287810 - 3fe0004=@40 3fe0008=@4 rnd:3fe000c:4:7f                        # mvconsts
+2906f0 - edi=30                                                         # mvcombkey: one line per jump table case
+2906f0 - edi=11
+2906f0 - edi=22 rnd:293c38:10:1
+2906f0 - edi=3
+2906f0 - edi=14
+2906f0 - edi=25
+288040 - ecx=@2 2930f8=@2 @2=@64 @2+4=@90 @5+7c=@0 rnd:@0+4:4:3 rnd:292fd4:4:1 rnd:2930c0:4:1 rnd:29309c:4:1   # mvcblock
+287e00 - 2930f8=@2 @2=@64 @2+4=@90 3fe0004=@32+1 3fe0008=5 @32+c=10 @33+14=100b00 rnd:@33+18:10 @33+28=40000 @33+2c=7 @33+30=81a00 rnd:@33+34:8 @33+3c=0   # mvupload
+2843a0 - ecx=@2 edx=@64 2930f8=@2 @5+7c=@0 @0+4=2 rnd:29309c:4:1         # mvview
+# mvpscomb: operations 1-8, 5-12 and 11-26, arguments 0-3 and 2-5
+290790 - 3fe0004=@2 2930f8=@2 @2=@64 @2+4=@90 @5+6c=0 rnd:293038:4:1 rnd:292ffc:4:1 rnd:293c38:10:1 rnd:@2+8:4 rnd:3fe0008:4 rnd:292c60:200:33 rnd:292c90:4:7+1 rnd:292ca0:4:7+1 rnd:292d10:4:7+1 rnd:292d20:4:7+1 rnd:292d90:4:7+1 rnd:292da0:4:7+1 rnd:292e10:4:7+1 rnd:292e20:4:7+1
+290790 - 3fe0004=@2 2930f8=@2 @2=@64 @2+4=@90 @5+6c=0 rnd:293038:4:1 rnd:292ffc:4:1 rnd:293c38:10:1 rnd:@2+8:4 rnd:3fe0008:4 rnd:292c60:200:33+2 rnd:292c90:4:7+5 rnd:292ca0:4:7+5 rnd:292d10:4:7+5 rnd:292d20:4:7+5 rnd:292d90:4:7+5 rnd:292da0:4:7+5 rnd:292e10:4:7+5 rnd:292e20:4:7+5
+290790 - 3fe0004=@2 2930f8=@2 @2=@64 @2+4=@90 @5+6c=0 rnd:293038:4:1 rnd:292ffc:4:1 rnd:293c38:10:1 rnd:@2+8:4 rnd:3fe0008:4 rnd:292c60:200:33+2 rnd:292c90:4:f+b rnd:292ca0:4:7+1 rnd:292d10:4:f+b rnd:292d20:4:7+1 rnd:292d90:4:f+b rnd:292da0:4:7+1 rnd:292e10:4:f+b rnd:292e20:4:7+1
+290790 - 3fe0004=@2 2930f8=@2 @2=@64 @2+4=@90 @5+6c=0 rnd:293038:4:1 rnd:292ffc:4:1 rnd:293c38:10:1 rnd:@2+8:4 rnd:3fe0008:4 rnd:292c60:200:33 rnd:292c90:4:7+2 rnd:292ca0:4:f+b rnd:292d10:4:7+2 rnd:292d20:4:f+b rnd:292d90:4:7+2 rnd:292da0:4:f+b rnd:292e10:4:7+2 rnd:292e20:4:f+b
+# (the game's layout: the device at 293100, so the flags word 293108 is its own)
+290790 - 3fe0004=293100 2930f8=293100 293100=@64 293104=@90 29346c=0 rnd:293038:4:1 rnd:292ffc:4:1 rnd:293108:4 rnd:3fe0008:4 rnd:292c60:200:33 rnd:293c38:10:1 rnd:292c90:4:7+1 rnd:292ca0:4:7+1 rnd:292d10:4:7+1 rnd:292d20:4:7+1 rnd:292d90:4:7+1 rnd:292da0:4:7+1 rnd:292e10:4:7+1 rnd:292e20:4:7+1
+290790 - 3fe0004=293100 2930f8=293100 293100=@64 293104=@90 29346c=0 rnd:293038:4:1 rnd:292ffc:4:1 rnd:293108:4 rnd:3fe0008:4 rnd:292c60:200:33+2 rnd:293c38:10:1 rnd:292c90:4:7+5 rnd:292ca0:4:7+5 rnd:292d10:4:7+5 rnd:292d20:4:7+5 rnd:292d90:4:7+5 rnd:292da0:4:7+5 rnd:292e10:4:7+5 rnd:292e20:4:7+5
+290790 - 3fe0004=293100 2930f8=293100 293100=@64 293104=@90 29346c=0 rnd:293038:4:1 rnd:292ffc:4:1 rnd:293108:4 rnd:3fe0008:4 rnd:292c60:200:33+2 rnd:293c38:10:1 rnd:292c90:4:f+b rnd:292ca0:4:f+b rnd:292d10:4:f+b rnd:292d20:4:f+b rnd:292d90:4:f+b rnd:292da0:4:f+b rnd:292e10:4:f+b rnd:292e20:4:f+b
+290790 - 3fe0004=@2 @5+6c=1 rnd:3fe0008:4   # (a pixel shader is set)
+287390 - exit=2873e1 ecx=1 esi=@2 edi=@40                                # mvidxcopy
+287390 - exit=2873e1 ecx=9 esi=@2+6 edi=@40+4
+2871ec - exit=287202 ebp=@32+10 edx=5 esi=@2 edi=@40 @32=@34 @32+c=3 rnd:@34:4:7 rnd:@34+4:4:3c rnd:@34+8:4:7 rnd:@34+c:4:3c rnd:@34+10:4:7+1 rnd:@34+14:4:3c   # mvvtxcopy
+2871ec - exit=287202 ebp=@32+10 edx=20 esi=@2 edi=@40 @32=@34 @32+c=1 rnd:@34:4:7+1 @34+4=0
+286690 - 2930f8=@2 @2=@64 @2+4=@90 3fe0004=1 rnd:@33:4 rnd:292c58:4 3fe0008=@32 @13+3c=@33 rnd:@32:c rnd:@32+c:4:ffff rnd:@32+10:4:ffffff   # mvsettex: a texture over another
+286690 - 2930f8=@2 @2=@64 @2+4=@90 3fe0004=1 rnd:@33:4 rnd:292c58:4 3fe0008=@32 @13+3c=0 rnd:@32:c rnd:@32+c:4:7f00+20f4 @32+10=0
+286690 - 2930f8=@2 @2=@64 @2+4=@90 3fe0004=1 rnd:@33:4 rnd:292c58:4 3fe0008=@32 @13+3c=@33 @2+10=2020 rnd:@32:c rnd:@32+c:4:d00+2020 rnd:@32+10:4
+286690 - 2930f8=@2 @2=@64 @2+4=@90 3fe0004=1 rnd:@33:4 rnd:292c58:4 3fe0008=0 @13+3c=@33
+286840 - 2930f8=@2 @2=@64 @2+4=@90 3fe0004=1 3fe0008=@32 @13+4c=@33 rnd:@33:4 rnd:@32:8         # mvsetpal
+286840 - 2930f8=@2 @2=@64 @2+4=@90 3fe0004=1 3fe0008=@32 @13+4c=0 rnd:@32:8
+28be20 - 3fe0004=@2 2930f8=@2 @2=@64 @2+4=@90 @5+7c=@0 rnd:@0+4:4:3 rnd:292fd4:4:1 rnd:2930c0:4:1 rnd:29309c:4:1 rnd:292ffc:4:1 rnd:@5+6c:8:1 292fd0=0                                      # mvfog (the last: fog on, the guest's part)
+28be20 - 3fe0004=@2 2930f8=@2 @2=@64 @2+4=@90 @5+7c=@0 rnd:@0+4:4:3 rnd:292fd4:4:1 rnd:2930c0:4:1 rnd:29309c:4:1 rnd:292ffc:4:1 rnd:@5+6c:8:1 292fd0=1 292fd8=3f000000 292fdc=3f400000 292fe0=3e800000 rnd:292fe4:4:1 rnd:292fd4:4:3
+28cce0 - 2930f8=@2 @2=@64 @2+4=@90 @5+7c=@0 rnd:@0+4:4:3 rnd:292fd4:4:1 rnd:2930c0:4:1 rnd:29309c:4:1 rnd:292ffc:4:1 rnd:@5+6c:8:1 292fd0=0 rnd:292c58:4:c0002070                           # mvdirty
+# no native: a unit of the 12-unit console kits
+1ef410 oab
+# the rest of the D3D8 and XGRPH routines of a frame (no natives), in the game's layout: the device at 293100
+287c60 - ecx=4 edx=@2 2930f8=293100 293100=@64 293104=@90   # SetVertexShaderConstant1Fast
+28cf00 - ecx=293100 2930f8=293100 293100=@64 293104=@90 29347c=@1 rnd:@1+4:4:10 rnd:@1+18:110:3ff 292c58=20 rnd:32cb68:20:f   # vertex formats to the push buffer
+28cf00 - ecx=293100 2930f8=293100 293100=@64 293104=@90 29347c=@1 rnd:@1+4:4:10 rnd:@1+18:110:f2 292c58=2030 rnd:32cb68:20:f rnd:292fd4:4:1 rnd:2930c0:4:1 rnd:29309c:4:1 rnd:292ffc:4:1 rnd:29346c:8:1 292fd0=0
+28cf00 - ecx=293100 2930f8=293100 293100=@64 293104=@90 292c58=0
+287d70 - 2930f8=293100 293100=@64 293104=@90 3fe0004=1 3fe0008=@2 rnd:3fe000c:4:1c 29515c=@9 rnd:@9:4:380000+100001 rnd:@2:4:380000+1 rnd:295148:4:1c rnd:295154:4:1c rnd:29312c:4   # SetStreamSource
+287d70 - 2930f8=293100 293100=@64 293104=@90 3fe0004=0 3fe0008=0 rnd:3fe000c:4:1c 295150=0 rnd:295148:4:1c
+287ee0 - 2930f8=293100 293100=@64 293104=@90 3fe0004=0 rnd:400840:100:7fffff+3f800000 rnd:293108:4   # SetShaderConstantMode
+287ee0 - 2930f8=293100 293100=@64 293104=@90 rnd:3fe0004:4:13 rnd:400840:100:7fffff+3f800000 rnd:293108:4
+283960 - 2930f8=293100 293100=@64 293104=@90 rnd:293b98:8:3ff 293608=3f800000 rnd:29360c:4:7fffff+3f800000 rnd:293618:8:7fffff+3f800000 rnd:293ba0:8:7fffff+3f000000 rnd:293630:40:7fffff+3f800000 rnd:29309c:4:1   # the viewport transform
+283960 - 2930f8=293100 293100=@64 293104=@90 rnd:293b98:8:3ff+80000000 rnd:293608:8:7fffff+3f800000 rnd:293618:8:7fffff+3f800000 rnd:293ba0:8:7fffff+3f000000 rnd:293630:40:7fffff+3f800000 29309c=2
+286a50 - 2930f8=293100 293100=@64 293104=@90 3fe0004=0 3fe0008=0 3fe000c=0 rnd:293618:8:7fffff+3f800000 rnd:293b90:10:1ff   # SetScissors
+286a50 - 2930f8=293100 293100=@64 293104=@90 3fe0004=3 rnd:3fe0008:4:1 3fe000c=@2 rnd:@2:30:1ff rnd:293618:8:7fffff+3f800000
+2846c0 - 2930f8=293100 293100=@64 293104=@90 3fe0004=@2 3fe0008=@3 2946b4=@4 2946b8=@5 2946c0=@6 2946c4=@7 @2=1050001 rnd:@2+4:4:fffc0 @2+c=11e29 @2+10=271df27f @2+14=0 @3=1050001 rnd:@3+4:4:fffc0 @3+c=12e29 @3+10=271df27f @3+14=0 @4=1050005 @4+c=11e29 @4+10=271df27f @4+14=0 @5=1050005 @5+c=12e29 @5+10=271df27f @5+14=0 @6=1050005 @6+c=11e29 @6+10=271df27f @7=1050005 @7+c=11e29 @7+10=271df27f 2930cc=0 rnd:29312c:4   # SetRenderTarget
+2846c0 - 2930f8=293100 293100=@64 293104=@90 3fe0004=0 3fe0008=0 2946b4=@6 2946b8=@5 2946c0=@6 2946c4=@7 rnd:293628:8:7fffff+3f800000 @5=1050005 @5+c=12e29 @5+10=271df27f @5+14=0 @6=1050005 @6+c=11e29 @6+10=271df27f @6+14=0 @7=1050005 @7+c=11e29 @7+10=271df27f rnd:2930c8:4:1 rnd:29312c:4
+289890 - 2930f8=293100 293100=@64 293104=@90 rnd:3fe0004:4:ff   # MakeRequestedSpace (its wait path runs into the GPU's get pointer: not here)
+2b2a2a - 3fe0004=@64 3fe0008=0 3fe000c=0 3fe0010=@128 3fe0014=20 3fe0018=20 3fe001c=0 3fe0020=4 rnd:@64:1000   # XGSwizzleRect: whole textures of 4, 2 and 1 bytes a pixel, a rectangle
+2b2a2a - 3fe0004=@64 3fe0008=0 3fe000c=0 3fe0010=@128 3fe0014=40 3fe0018=20 3fe001c=0 3fe0020=2 rnd:@64:1000
+2b2a2a - 3fe0004=@64 3fe0008=0 3fe000c=0 3fe0010=@128 3fe0014=40 3fe0018=40 3fe001c=0 3fe0020=1 rnd:@64:1000
+2b2a2a - 3fe0004=@64 3fe0008=80 3fe000c=@2 3fe0010=@128 3fe0014=20 3fe0018=20 3fe001c=0 3fe0020=4 rnd:@64:1000 @2=3 @2+4=5 @2+8=1c @2+c=1e
+# the rest of the D3D8 routines above 0.04 % of the fight's instructions (exact counts, 2026-12-17)
+287620 - 3fe0004=@2 rnd:3fe0008:4:ffff04fe   # a vertex format to its attribute table
+287760 - 2930f8=293100 293100=@64 293104=@90 3fe0004=@3 rnd:3fe0008:4:3f @4+14=41ea4 rnd:@4+18:4:3f @4+1c=400b80 @4+60=400b00 @4+a4=0   # a vertex shader's command list to the shadow
+287e60 - 2930f8=293100 293100=@64 293104=@90 3fe0004=@2+1 rnd:3fe0008:4 rnd:@2+4:4:3 rnd:29309c:4:1   # SelectVertexShader
+287e60 - 2930f8=293100 293100=@64 293104=@90 3fe0004=0 rnd:3fe0008:4
+28c7a0 - 2930f8=293100 293100=@64 293104=@90 3fe0004=293100 29347c=@1 @1+4=0 2945d8=0 292ff8=0   # the lights: off
+28c7a0 - 2930f8=293100 293100=@64 293104=@90 3fe0004=293100 29347c=@1 @1+4=0 2945d8=0 292ff8=1 rnd:293000:4:1 rnd:292ffc:4:1 293494=0 rnd:293910:200:7fffff+3f800000 rnd:293bf0:40:7fffff+3f800000   # on, no light
+28c7a0 - 2930f8=293100 293100=@64 293104=@90 3fe0004=293100 29347c=@1 @1+4=0 2945d8=0 292ff8=1 rnd:293000:4:1 rnd:292ffc:4:1 293494=@4 @4=3 @4+8c=@6 @6=1 @6+8c=@8 @8=2 @8+8c=0 rnd:293910:200:7fffff+3f800000 rnd:293bf0:40:7fffff+3f800000   # directional, point, spot
+28cae0 - 2930f8=293100 293100=@64 293104=@90 3fe0004=293100 rnd:3fe0008:4:7fffffff 29347c=@1 @1+4=0 2945d8=0 rnd:293614:4:1 rnd:292ff8:4:1 rnd:293098:4:1 rnd:293084:4:1 rnd:293910:200:7fffff+3f800000 rnd:293a90:100:7fffff+3f800000 rnd:293630:40:7fffff+3f800000   # the transforms
+2868d0 - 2930f8=293100 293100=@64 293104=@90 3fe0004=@2 rnd:3fe0008:4 rnd:@2:8 293488=@3 @3=1080005   # SetIndices
+2868d0 - 2930f8=293100 293100=@64 293104=@90 3fe0004=0 rnd:3fe0008:4 293488=0
+285e70 - 2930f8=293100 293100=@64 293104=@90 rnd:3fe0004:4:7 3fe0008=@2 rnd:293910:200:7fffff+3f800000 expect=leaf   # GetTransform
+285d60 - 2930f8=293100 293100=@64 293104=@90 3fe0004=0 3fe0008=@2 rnd:293608:8:7fffff+3f800000 rnd:293618:8:7fffff+3f800000 rnd:293ba0:8:7fffff+3f000000 rnd:293630:40:7fffff+3f800000 rnd:29309c:4:1 29347c=@1 @1+4=2   # SetTransform: view
+285d60 - 2930f8=293100 293100=@64 293104=@90 3fe0004=1 3fe0008=@2 rnd:293608:8:7fffff+3f800000 rnd:293618:8:7fffff+3f800000 rnd:293ba0:8:7fffff+3f000000 rnd:293630:40:7fffff+3f800000 rnd:29309c:4:1 29347c=@1 @1+4=2 rnd:@2:40:7fffff+3f800000   # projection
+285d60 - 2930f8=293100 293100=@64 293104=@90 3fe0004=1 3fe0008=@2 rnd:293608:8:7fffff+3f800000 rnd:293618:8:7fffff+3f800000 rnd:293ba0:8:7fffff+3f000000 rnd:293630:40:7fffff+3f800000 rnd:29309c:4:1 29347c=@1 @1+4=2 rnd:@2:30:7fffff+3f800000 @2+c=0 @2+1c=0 @2+2c=0 @2+3c=3f800000
+289c90 - 3fe0004=@2 rnd:3fe0008:4:3 3fe000c=@3 3fe0010=@4 3fe0014=@5 3fe0018=@6 3fe001c=@7 rnd:@2+c:4:fff00000+600 @2+10=0   # a texture level's size: swizzled, DXT1, DXT5, linear
+289c90 - 3fe0004=@2 rnd:3fe0008:4:3 3fe000c=@3 3fe0010=@4 3fe0014=@5 3fe0018=@6 3fe001c=@7 rnd:@2+c:4:fff00000+c00 @2+10=0
+289c90 - 3fe0004=@2 rnd:3fe0008:4:3 3fe000c=@3 3fe0010=@4 3fe0014=@5 3fe0018=@6 3fe001c=@7 rnd:@2+c:4:fff00000+f00 @2+10=0
+289c90 - 3fe0004=@2 rnd:3fe0008:4:3 3fe000c=@3 3fe0010=@4 3fe0014=@5 3fe0018=@6 3fe001c=@7 rnd:@2+c:4:fff00000+1200 rnd:@2+10:4:ffffff+1000000
+286c70 - 2930f8=293100 293100=@64 293104=@90 2946b4=@2 2946b8=@3 @2+c=11e29 @2+10=271df27f @3+c=12e29 @3+10=271df27f rnd:293b90:10:ff rnd:293618:8:7fffff+3f800000 3fe0004=0 3fe0008=0 rnd:3fe000c:4:f3 rnd:3fe0010:4 rnd:3fe0014:4:7fffff+3f000000 rnd:3fe0018:4:ff   # Clear: the whole target
+286c70 - 2930f8=293100 293100=@64 293104=@90 2946b4=@2 2946b8=0 @2+c=11129 @2+10=271df27f rnd:293b90:10:ff rnd:293618:8:7fffff+3f800000 3fe0004=2 3fe0008=@4 rnd:@4:20:1ff rnd:3fe000c:4:f3 rnd:3fe0010:4 rnd:3fe0014:4:7fffff+3f000000 rnd:3fe0018:4:ff   # two rectangles, 16 bits, no depth buffer
+286260 - 2930f8=293100 293100=@64 293104=@90 3fe0004=@2 rnd:@2:8:7f rnd:@2+8:8:1ff @2+10=0 @2+14=3f800000 2946b4=@4 2946c0=@5 2946c4=@6 @4+10=271df27f @4+c=11e29 rnd:293608:8:7fffff+3f800000 rnd:293618:8:7fffff+3f800000 rnd:293ba0:8:7fffff+3f000000 rnd:293630:40:7fffff+3f800000 rnd:29309c:4:1 29347c=@1 @1+4=2   # SetViewport
+286260 - 2930f8=293100 293100=@64 293104=@90 3fe0004=@2 rnd:@2:8:7f rnd:@2+8:8:1ff @2+10=0 @2+14=3f800000 2946b4=@4 2946c0=@4 2946c4=@6 @6+10=0 @6+c=9900629 rnd:293608:8:7fffff+3f800000 rnd:293618:8:7fffff+3f800000 rnd:293ba0:8:7fffff+3f000000 rnd:293630:40:7fffff+3f800000 rnd:29309c:4:1 29347c=@1 @1+4=2
+289510 - 2930f8=293100 293100=@64 293104=@90 rnd:3fe0004:4:1+2 rnd:29312c:4:ffe 293134=3 293138=7 rnd:29313c:4 293148=@2   # InsertFence
+289510 - 2930f8=293100 293100=@64 293104=@90 3fe0004=0 rnd:29312c:4:ffe rnd:293108:4:4+2000 293458=@64 rnd:29313c:4 rnd:293130:4:ffe   # with the kick
+28bc30 - 3fe0004=293100 2930f8=293100 293100=@64 293104=@90 rnd:3fe0008:4:f rnd:292c60:200:3 292c78=0 292cf8=bf800000 292d78=3f000000 292df8=41200000 293624=0 rnd:293c38:4:1   # texture filters and addresses
+28bc30 - 3fe0004=293100 2930f8=293100 293100=@64 293104=@90 rnd:3fe0008:4:f rnd:292c60:200:5 292c78=0 292cf8=c1a00000 292d78=41a00000 292df8=3e99999a rnd:293624:4:7fffff+3f000000 rnd:293c38:4:1
+289ea0 - 3fe0004=@2 rnd:3fe0008:4:3 rnd:3fe000c:4:3 3fe0010=@3 3fe0014=@4 3fe0018=@5 3fe001c=@6 3fe0020=@7 rnd:@2+c:4:fff00000+600 @2+10=0   # a level's address
+289ea0 - 3fe0004=@2 rnd:3fe0008:4:3 rnd:3fe000c:4:3 3fe0010=@3 3fe0014=@4 3fe0018=@5 3fe001c=@6 3fe0020=@7 rnd:@2+c:4:fff00000+c00 @2+10=0
+289ea0 - 3fe0004=@2 rnd:3fe0008:4:3 rnd:3fe000c:4:3 3fe0010=@3 3fe0014=@4 3fe0018=@5 3fe001c=@6 3fe0020=@7 rnd:@2+c:4:fff00000+f00 @2+10=0
+289ea0 - 3fe0004=@2 rnd:3fe0008:4:3 rnd:3fe000c:4:3 3fe0010=@3 3fe0014=@4 3fe0018=@5 3fe001c=@6 3fe0020=@7 rnd:@2+c:4:fff00000+1200 rnd:@2+10:4:ffffff+1000000
+2893c0 - ecx=293100 2930f8=293100 293100=@64 293104=@90 rnd:293108:4:4+2000 293458=@64 rnd:29312c:8:ffe   # the kick
+2837a0 - 2930f8=293100 293100=@64 293104=@90   # two words to the push buffer
+28c000 - 2930f8=293100 293100=@64 293104=@90 3fe0004=293100 29347c=@1 @1+4=0 @1+10=0 2945d8=0 rnd:292cb4:4:1+2 rnd:292d34:4:100+3 292db4=104 292e34=0 rnd:292cd0:4:3 rnd:292d50:4:3 rnd:292dd0:4:3 rnd:292e50:4:3 rnd:293910:200:7fffff+3f800000   # texture transforms, 2 coordinates in: every count and projection its jump table has
+28c000 - 2930f8=293100 293100=@64 293104=@90 3fe0004=293100 29347c=@1 @1+4=0 @1+10=3030303 2945d8=0 rnd:292cb4:4:1+2 rnd:292d34:4:101+2 rnd:292db4:4:100+3 292e34=104 rnd:292cd0:4:3 rnd:292d50:4:3 rnd:292dd0:4:3 rnd:292e50:4:3 rnd:293910:200:7fffff+3f800000   # 3 coordinates in, from the format
+28c000 - 2930f8=293100 293100=@64 293104=@90 3fe0004=293100 29347c=@1 @1+4=0 @1+10=0 2945d8=0 rnd:292cb4:4:1+2 rnd:292d34:4:101+2 292db4=0 292e34=104 rnd:292cd0:4:30003+10000 rnd:292d50:4:20003+10000 rnd:292dd0:4:3 rnd:292e50:4:3+10000 rnd:293910:200:7fffff+3f800000   # generated coordinates
+# every x87 operation on its own (src/jit/x87_ops.h), tier 1 and tier 2
+x87ops
+# and every SSE operation (src/jit/sse_ops.h)
+sseops
+# not here: mvsetvs (288130) walks the live device state; the console bench (marker blockbench) checks and times it

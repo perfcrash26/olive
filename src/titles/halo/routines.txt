@@ -1,0 +1,9 @@
+# Guest routines for tests/ppc/run.sh blockcheck <default.xbe> @<this file>: tier 1, tier 2 and the natives against the
+# interpreter on the same states. One line per routine: <eip> <args> [option...] (tests/ppc/jit_block_check.cpp).
+# A new native, or a routine worked on for speed, gets its line here first.
+#
+# natives (natives.cpp; xgcopy64: hle/xdk_d3d.cpp)
+# hsearch (054132): not here, exit= would put its ud2 on the signature's last byte (0x54141)
+0b5b40 abc expect=leaf   # hmat (a, b, out); tier 2 leaves the one block to tier 1
+05c3f2 008 exit=5c4f0 fcw=23f ecx=@1 edx=@2+4   # hfrustum: 8 corners at buffer 2, the planes at buffer 1 + 0x78, PC 53
+184420 - exit=184471 esi=@0 edi=@8 ecx=4   # xgcopy64: 4 passes of 64 bytes

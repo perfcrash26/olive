@@ -23,6 +23,8 @@ const ApiSkipDesc api_skips[] = {
 // the title's markers (settings.inc)
 const TitleSwitch switches[] = {
     {"halosetrs", "halo.setrs"},
+    {"ibrceil", "halo.ibrceil"},
+    {"ibr", "halo.ibr"},
 };
 }  // namespace
 
@@ -32,6 +34,7 @@ extern const TitleProfile g_halo_profile = [] {
     p.title_ids[0] = 0x4d530004u;
     p.natives = g_halo_natives, p.natives_n = g_halo_natives_n;
     p.api_skips = api_skips, p.api_skips_n = sizeof api_skips / sizeof api_skips[0];
+    p.api_skip_default = 1 | 2;  // setrs, texstage: console hp2 12-18 ship +2.8 % (t1) / +3.0 % (t2), hashes identical
     // it claims fixed physical memory under its image (XPhysicalAlloc at 0x61000 and 0x3a6000)
     p.switches = switches, p.switches_n = sizeof switches / sizeof switches[0];
     p.quirks = Q_XBE_REMAP;

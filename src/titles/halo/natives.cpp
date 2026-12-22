@@ -1,11 +1,11 @@
 // Halo's own natives (groups halo and halo.setrs): the sorted-array scan, SetRenderState, the matrix multiply, the
 // frustum loop and the masked vertex copy. Each one is exact (or refuses) as native_api.h asks. The natives table at
-// the end lists them with the library natives of this build (XDK, Bink 1, MSVC C runtime); profile.cpp installs it.
+// the end lists them with the library natives of this build (XDK, MSVC C runtime); profile.cpp installs it.
 #include "hle/native_util.h"
 #include "hle/xdk.h"
-#include "hle/bink_natives.h"
 #include "hle/crt.h"
 #include "titles/halo/halo.h"
+#include "common/index_ring.h"
 
 #include <cmath>
 
@@ -20,11 +20,11 @@ using namespace x86::hle;
 //   54132 mov esi,[esp+0x14]; add ebx,4; cmp ebx,esi; jae 54141 / 5413d cmp [ebx],ecx; jl 54132
 // Runs whole passes from the head; leaves at 0x54141 (either exit) or at the head (budget, unreadable element) with
 // the registers and the lazy record of the last compare as the guest leaves them
+const uint32_t g_hsearch_tree[1][3] = {{0x54132, 0x54141, 0xe6632979u}};  // the loop (checked at compile: NativeDesc::tree)
 uint32_t native_hsearch(Cpu &c, uint32_t budget)
 {
     constexpr uint32_t PASS = 6, HEAD = 0x54132, EXIT = 0x54141;
     Memory &m = *c.mem;
-    if (!loop_bytes_ok(m, HEAD, EXIT - HEAD, 0xe6632979u)) return 0;
     const uint8_t *E = m.translate(c.r[ESP] + 0x14, 4);
     if (!E || watched(m, E, 4)) return 0;  // (the loop stores nothing: the end cell cannot change while it runs)
     const uint32_t end = ld32(E);
@@ -92,6 +92,7 @@ uint32_t native_hsetrs(Cpu &c, uint32_t budget)
 // MXCSR.PE from FPSCR.XX); inputs zero or 2^-30 <= |x| < 2^31 keep every product and sum normal and finite (no
 // denormal / overflow / NaN rules to match). The x87 tail: the slot below TOP must be empty, RC nearest, exceptions
 // masked; C1 / PE / FOP / FIP / FDP / the physical register as the interpreter leaves them
+const uint32_t g_hmat_tree[1][3] = {{0xb5b40, 0xb5c93, 0x1baea29cu}};  // the routine (checked at compile: NativeDesc::tree)
 __attribute__((optimize("fp-contract=off"))) uint32_t native_hmat(Cpu &c, uint32_t budget)
 {
 #if !(defined(__powerpc__) || defined(__PPC__))
@@ -105,7 +106,6 @@ __attribute__((optimize("fp-contract=off"))) uint32_t native_hmat(Cpu &c, uint32
     const unsigned slot = (f.top - 1) & 7;
     if (pc == 1 || !((f.empty >> slot) & 1)) return 0;  // reserved PC; fld would overflow the stack
     Memory &m = *c.mem;
-    if (!loop_bytes_ok(m, 0xb5b40, 0xb5c93 - 0xb5b40, 0x1baea29cu)) return 0;
     const uint32_t sp = c.r[ESP];
     uint8_t *S = m.translate(sp - 16, 32);  // the 4 locals, then ret, a, b, out
     if (!S || watched(m, S, 32)) return 0;
@@ -131,7 +131,9 @@ __attribute__((optimize("fp-contract=off"))) uint32_t native_hmat(Cpu &c, uint32
     __asm__ volatile("mffs %0" : "=f"(fs0) : "r"(sc) : "memory");
     uint64_t q0;
     memcpy(&q0, &fs0, 8);
-    const bool sc_inexact = ((uint32_t)(q0 >> 17) & 1) != 0, sc_up = ((uint32_t)(q0 >> 18) & 1) != 0;
+    // C1 (rounded up in magnitude) from the exact product (two floats: exact in a double), not FPSCR.FR (qemu-ppc does not
+    // set FR, so the offline routine check could not see it)
+    const bool sc_inexact = ((uint32_t)(q0 >> 17) & 1) != 0, sc_up = std::fabs((double)sc[0]) > std::fabs((double)a[0] * (double)b[0]);
     // the SSE rows, lane by lane in the guest's instruction order
     struct X { float l[4]; };
     X x[8];
@@ -236,6 +238,7 @@ __attribute__((optimize("fp-contract=off"))) uint32_t native_hmat(Cpu &c, uint32
 // double; float products are exact), so only then: RC nearest, exceptions masked, both slots below TOP empty, no
 // NaN / infinity / denormal operand (no IE / DE). Leaves at 0x5c4f0 or at the head after whole corners, with the
 // x87 registers / status / pointers of the last plane and the lazy record of the last `dec eax` (CF of `add edx`)
+const uint32_t g_hfrustum_tree[1][3] = {{0x5c3f2, 0x5c4f0, 0x562ad24fu}};  // the loop (checked at compile: NativeDesc::tree)
 __attribute__((optimize("fp-contract=off"))) uint32_t native_hfrustum(Cpu &c, uint32_t budget)
 {
 #if !(defined(__powerpc__) || defined(__PPC__))
@@ -248,7 +251,6 @@ __attribute__((optimize("fp-contract=off"))) uint32_t native_hfrustum(Cpu &c, ui
     const unsigned s1 = (f.top - 1) & 7, s2 = (f.top - 2) & 7;
     if (!((f.empty >> s1) & 1) || !((f.empty >> s2) & 1)) return 0;
     Memory &m = *c.mem;
-    if (!loop_bytes_ok(m, HEAD, EXIT - HEAD, 0x562ad24fu)) return 0;
     const uint32_t sp = c.r[ESP], pp = c.r[ECX] + 0x78;
     uint8_t *C = m.translate(sp + 0xc, 4);
     const uint8_t *P = m.translate(pp, 64), *K = m.translate(0x1f0a68, 4);
@@ -378,20 +380,87 @@ uint32_t native_hvcopy(Cpu &c, uint32_t budget)
     c.eip = exited ? EXIT : HEAD;
     return done;
 }
+// D2 step 0 (scratch/olive-d2-design.md), TIMING ONLY, marker ibrceil: DrawIndexedVertices (0x1842d0) from the
+// return of its SetStateVB call (0x1842f0) on, without the indices: BEGIN(prim) and END(0) only, so the index copy, its
+// reserves / MakeSpace calls and the parser's index decode all disappear (wrong frames: the draws have no indices).
+// Prices D2's index-by-reference draws against HCEIL1's whole call (-9.8 %). At 0x1842f0: esi = the device, ebp the
+// frame ([ebp - 0x14] edi, [ebp - 0x10] esi, [ebp - 0xc] ebx saved; [ebp + 8] prim, + 0xc count, + 0x10 indices).
+// Device: [+0] put, [+4] the reserve limit (space while put + 4 n < limit + 0x200), [+0xc] flags (the call sets 0x800,
+// clears 0x1800 at its end; with 0x1000 it fences first: refused, as a full ring, the frame or the push words outside
+// RAM, or code on those pages). Returns with ret 0xc; charged ~ the copy path's guest instructions (IBR_CHARGE)
+const uint32_t g_ibrceil_tree[1][3] = {{0x184300, 0x184538, 0xb4e5b642u}};  // the rest of the call
+uint32_t native_ibrceil(Cpu &c, uint32_t budget)
+{
+    Memory &m = *c.mem;
+    const uint32_t dev = c.r[ESI], fb = c.r[EBP] - 0x14;
+    uint8_t *D = m.translate(dev, 16), *F = m.translate(fb, 0x28);
+    if (!D || !F) return 0;
+    const uint32_t put = ld32(D), lim = ld32(D + 4), flags = ld32(D + 0xc), count = ld32(F + 0x20);
+    if ((flags & 0x1000) || put + 16 >= lim + 0x200) return 0;
+    const uint32_t charge = ibr_charge(count);
+    if (charge > budget) return 0;
+    uint8_t *P = m.translate(put, 16);
+    const int kp = P ? store_kind(m, P, 16) : 1, kd = store_kind(m, D, 16);
+    if (kp == 1 || kd == 1) return 0;
+    st32(P, 0x417fc), st32(P + 4, ld32(F + 0x1c)), st32(P + 8, 0x417fc), st32(P + 12, 0), stored(m, P, 16, kp);
+    const uint32_t f = flags & ~0x1800u;
+    st32(D, put + 16), st32(D + 0xc, f), stored(m, D, 16, kd);
+    c.r[EDI] = ld32(F), c.r[ESI] = ld32(F + 4), c.r[EBX] = ld32(F + 8), c.r[EBP] = ld32(F + 0x14);
+    c.r[EAX] = f, c.r[ESP] = fb + 0x14 + 0x14;  // ret 0xc past the return address
+    c.lf_kind = LF_LOGIC << 2 | 2, c.lf_a = f, c.lf_b = 0, c.lf_r = f;  // and eax, 0xffffe7ff
+    c.eip = ld32(F + 0x18);
+    return charge;
+}
+
+// D2 step 1 (scratch/olive-d2-design.md), marker ibr, NOT EXACT (the push buffer differs; the GPU gets the same
+// draws): DrawIndexedVertices from 0x1842f0 on with its indices by reference: they go into the host index ring
+// (common/index_ring.h) and the push buffer gets BEGIN(prim), one K_OLIVE_IDXREF word, END(0) in place of the index
+// words (the parser takes the indices back in order). The rest as the guest: flags 0x800 set then 0x1800 cleared, the
+// saved registers, ret 0xc, charged the copy path's guest instructions (ibr_charge: virtual time as the guest path's,
+// less the MakeSpace calls the index words would have needed). Refuses (the guest code runs) as ibrceil, and when
+// there is no ring, the count is 0, the indices are not in RAM or the ring is full
+uint32_t native_ibr(Cpu &c, uint32_t budget)
+{
+    olive::IndexRing *ring = olive::g_index_ring;
+    if (!ring) return 0;
+    Memory &m = *c.mem;
+    const uint32_t dev = c.r[ESI], fb = c.r[EBP] - 0x14;
+    uint8_t *D = m.translate(dev, 16), *F = m.translate(fb, 0x28);
+    if (!D || !F) return 0;
+    const uint32_t put = ld32(D), lim = ld32(D + 4), flags = ld32(D + 0xc), count = ld32(F + 0x20);
+    if ((flags & 0x1000) || !count || count > olive::IndexRing::MAX_N || put + 24 >= lim + 0x200) return 0;
+    const uint32_t charge = ibr_charge(count);
+    if (charge > budget) return 0;
+    const uint8_t *I = m.translate(ld32(F + 0x24), 2 * count);
+    uint8_t *P = m.translate(put, 24);
+    const int kp = P ? store_kind(m, P, 24) : 1, kd = store_kind(m, D, 16);
+    if (!I || kp == 1 || kd == 1) return 0;
+    const uint32_t w = ring->put(I, count);  // last check: it changes the ring only when it succeeds
+    if (!w) return 0;
+    st32(P, 0x417fc), st32(P + 4, ld32(F + 0x1c));                      // BEGIN(prim)
+    st32(P + 8, 1u << 18 | olive::K_OLIVE_IDXREF), st32(P + 12, w);    // the ring word
+    st32(P + 16, 0x417fc), st32(P + 20, 0), stored(m, P, 24, kp);       // END(0)
+    const uint32_t f = flags & ~0x1800u;
+    st32(D, put + 24), st32(D + 0xc, f), stored(m, D, 16, kd);
+    c.r[EDI] = ld32(F), c.r[ESI] = ld32(F + 4), c.r[EBX] = ld32(F + 8), c.r[EBP] = ld32(F + 0x14);
+    c.r[EAX] = f, c.r[ESP] = fb + 0x14 + 0x14;  // ret 0xc past the return address
+    c.lf_kind = LF_LOGIC << 2 | 2, c.lf_a = f, c.lf_b = 0, c.lf_r = f;  // and eax, 0xffffe7ff
+    c.eip = ld32(F + 0x18);
+    return charge;
+}
+
 // ---- the natives table (profile.cpp installs it). Natives in their table order (NATIVE line columns); groups (run key nativeoff=<group> switches one
-// off): xgcopy, halo, halo.setrs (off since kit ST2b: -2.9 % / -1.0 % with them off; marker halosetrs), bink (API
-// level, not exact; marker binknative), crt (MSVC C runtime floor)
+// off): xgcopy, halo, halo.setrs (off since kit ST2b: -2.9 % / -1.0 % with them off; marker halosetrs), crt (MSVC C
+// runtime floor). Bink 1 is found by its code in any XBE (src/hle/bink_detect.cpp; group bink, marker binknative)
 const NativeDesc g_halo_natives[] = {
-    {"xgcopy64", "xgcopy", 0x184420, {0x0f, 0x18, 0x46, 0x40, 0x0f, 0x18, 0x46, 0x60, 0x0f, 0x6f, 0x06, 0x0f, 0x6f, 0x4e, 0x08, 0x0f}, native_xgcopy64, 0},
-    {"hsearch", "halo", 0x054132, {0x8b, 0x74, 0x24, 0x14, 0x83, 0xc3, 0x04, 0x3b, 0xde, 0x73, 0x04, 0x39, 0x0b, 0x7c, 0xf1, 0x66}, native_hsearch, 0},
+    {"xgcopy64", "xgcopy", 0x184420, {0x0f, 0x18, 0x46, 0x40, 0x0f, 0x18, 0x46, 0x60, 0x0f, 0x6f, 0x06, 0x0f, 0x6f, 0x4e, 0x08, 0x0f}, native_xgcopy64, 0, 12, g_xgcopy64_tree, 1},
+    {"hsearch", "halo", 0x054132, {0x8b, 0x74, 0x24, 0x14, 0x83, 0xc3, 0x04, 0x3b, 0xde, 0x73, 0x04, 0x39, 0x0b, 0x7c, 0xf1, 0x66}, native_hsearch, 0, 12, g_hsearch_tree, 1},
     {"hsetrs", "halo.setrs", 0x1820f0, {0x56, 0x8b, 0x74, 0x24, 0x08, 0x83, 0xfe, 0x52, 0x7d, 0x1f, 0x8b, 0x0c, 0xb5, 0xc8, 0x08, 0x1f}, native_hsetrs, NATIVE_DEFAULT_OFF},
-    {"hmat", "halo", 0x0b5b40, {0x83, 0xec, 0x10, 0x8b, 0x44, 0x24, 0x14, 0x8b, 0x54, 0x24, 0x18, 0x8d, 0x48, 0x04, 0x89, 0x4c}, native_hmat, 0},
-    {"hfrustum", "halo", 0x05c3f2, {0xd9, 0x42, 0xfc, 0xd8, 0x49, 0x78, 0xd9, 0x02, 0xd8, 0x49, 0x7c, 0xde, 0xc1, 0xd9, 0x81, 0x80}, native_hfrustum, 0},
+    {"hmat", "halo", 0x0b5b40, {0x83, 0xec, 0x10, 0x8b, 0x44, 0x24, 0x14, 0x8b, 0x54, 0x24, 0x18, 0x8d, 0x48, 0x04, 0x89, 0x4c}, native_hmat, 0, 12, g_hmat_tree, 1},
+    {"hfrustum", "halo", 0x05c3f2, {0xd9, 0x42, 0xfc, 0xd8, 0x49, 0x78, 0xd9, 0x02, 0xd8, 0x49, 0x7c, 0xde, 0xc1, 0xd9, 0x81, 0x80}, native_hfrustum, 0, 12, g_hfrustum_tree, 1},
     {"hvcopy", "halo.setrs", 0x053ed0, {0xa1, 0x58, 0xbe, 0x39, 0x00, 0x3b, 0x90, 0xf8, 0x00, 0x00, 0x00, 0x7d, 0x59, 0xbb, 0x01, 0x00}, native_hvcopy, NATIVE_DEFAULT_OFF},
-    {"bink_expand", "bink", 0x1bf9c0, {0xf7, 0x44, 0x24, 0x38, 0x00, 0x00, 0x10, 0x00, 0x53, 0x8b, 0x5c, 0x24, 0x24, 0x55, 0x8b, 0x6c}, native_bink_expand, NATIVE_DEFAULT_OFF | NATIVE_NOT_EXACT},
-    {"bink_copy32", "bink", 0x1c8e20, {0x8b, 0x44, 0x24, 0x30, 0x8b, 0x4c, 0x24, 0x2c, 0x8b, 0x54, 0x24, 0x24, 0x68, 0x10, 0x09, 0x3b}, native_bink_copy32, NATIVE_DEFAULT_OFF | NATIVE_NOT_EXACT},
-    {"bink_close", "bink", 0x1b9180, {0x53, 0x56, 0x8b, 0x74, 0x24, 0x0c, 0x33, 0xdb, 0x3b, 0xf3, 0x0f, 0x84, 0xf3, 0x00, 0x00, 0x00}, native_bink_close, NATIVE_DEFAULT_OFF | NATIVE_NOT_EXACT},
-    {"bink_open", "bink", 0x1b83c0, {0x55, 0x8b, 0xec, 0x83, 0xe4, 0xf8, 0x81, 0xec, 0x44, 0x04, 0x00, 0x00, 0x53, 0x56, 0x57, 0x33}, native_bink_open, NATIVE_DEFAULT_OFF | NATIVE_NOT_EXACT},
+    {"ibrceil", "halo.ibrceil", 0x1842f0, {0x8b, 0x46, 0x0c, 0x68, 0x09, 0x02, 0x00, 0x00, 0x0d, 0x00, 0x08, 0x00, 0x00, 0x56, 0x89, 0x46}, native_ibrceil, NATIVE_NOT_EXACT | NATIVE_DEFAULT_OFF, 0, g_ibrceil_tree, 1},
+    {"ibr", "halo.ibr", 0x1842f0, {0x8b, 0x46, 0x0c, 0x68, 0x09, 0x02, 0x00, 0x00, 0x0d, 0x00, 0x08, 0x00, 0x00, 0x56, 0x89, 0x46}, native_ibr, NATIVE_NOT_EXACT | NATIVE_DEFAULT_OFF, 0, g_ibrceil_tree, 1},
     {"crt_floor", "crt", 0x19e7b, {0x55, 0x8b, 0xec, 0x51, 0x51, 0x53, 0x56, 0xbe, 0xff, 0xff, 0x00, 0x00, 0x56, 0xff, 0x35, 0x40}, native_crt_floor, 0, 200, g_crt_floor_tree, 3},
 };
 const size_t g_halo_natives_n = sizeof g_halo_natives / sizeof g_halo_natives[0];

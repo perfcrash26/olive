@@ -15,8 +15,9 @@ Everything olive knows about this game alone. Generic code reaches it only throu
   `crt`). Off: run key `nativeoff=<name or group>`.
 - Marker `halosetrs`: SetRenderState (0x1820f0) and the vertex copy (0x53ed0) on (off since kit ST2b: -2.9 % /
   -1.0 % without them).
-- Marker `binknative`: the Bink 1 natives (group `bink`, API level, not exact; FFmpeg decodes).
-- API skips (run key `apiskip=<bits>`, none by default): 1 `setrs` SetRenderState, 2 `texstage` the texture-stage
+- Marker `binknative`: the Bink 1 natives (group `bink`, API level, not exact; FFmpeg decodes). Not in this profile:
+  Bink 1 is found by its code in any XBE (src/hle/bink_detect.cpp), this one included.
+- API skips (run key `apiskip=<bits>`; default 1 | 2 = 3, console ship +2.8 % / +3.0 %): 1 `setrs` SetRenderState, 2 `texstage` the texture-stage
   setter; ceiling, TIMING ONLY: 128 `halodraw` DrawIndexedVertices (0x1842d0).
 - Quirk `Q_XBE_REMAP`: it claims fixed physical memory under its image (XPhysicalAlloc at 0x61000 and 0x3a6000), so
   the image goes on other pages.
