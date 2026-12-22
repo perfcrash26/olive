@@ -18,7 +18,11 @@ C=""  # a host with the Cemu image (tools/host.sh); wait while all are busy
 for i in $(seq 1 60); do C=$(cemu_claim "$W") && break; sleep 30; done
 [ -n "$C" ] || { echo "CLAIM FAILED"; exit 1; }
 CTX=${C% *}
-R=$(CTX=$CTX NAME=olive-suite-cemu-$$ projects/olive/tools/run-cemu.sh out/olive/$SAPP.wuhb 1800) || true
+for attempt in 1 2 3; do  # again only when Cemu died at startup (no app line: no test ran)
+  R=$(CTX=$CTX NAME=olive-suite-cemu-$$ projects/olive/tools/run-cemu.sh out/olive/$SAPP.wuhb 1800) || true
+  [ "$(sed -n 's/^app_lines=//p' "$R/summary.txt" 2>/dev/null)" = 0 ] || break
+  echo "attempt $attempt: Cemu died at startup ($R), again"
+done
 docker --context "$CTX" rm -f olive-suite-cemu-$$ >/dev/null 2>&1 || true
 cemu_release "${C#* }" >/dev/null || true  # a failed release (host asleep / marker gone) must not hide the result
 echo "$R (host context $CTX)"

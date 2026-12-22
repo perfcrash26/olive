@@ -3,7 +3,19 @@
 tools/check-all.sh: the Cemu MvC2 check
 tools/check-all.sh: $G/mvc2-rtton
 tools/check-all.sh: check "cemu mvc2"
+# D1b: the windowed title's exact Cemu check (kit folder, its XBE, game and state folders)
+tools/check-all.sh: HNGT="$G/halo-ngt"
+tools/check-all.sh: cp "$G/halo-dk1c/default.xbe"
+tools/check-all.sh: "$G/halo" "$G/halo-st2970" halo
+# The qemu game gate (tools/gamerun.sh): the same game from a fight state, with its presses
+tools/check-all.sh: $G/mvc2-qemu/presses.txt
+tools/check-full.sh: $G/mvc2-qemu/presses.txt
 # Kit names (the keys of docs/BENCHES.md and the battery logs)
 frontends/wiiu/app/emu_loop.cpp: (kit mvc2aud1)
 src/hw/nv2a/vertex.cpp: console halob2
 src/hw/nv2a/split.cpp: console mvc2b4
+# The routine gate (tests/ppc/run.sh blockcheck): the same game's XBE and its routine list
+tools/check-all.sh: @/src/src/titles/mvc2/routines.txt
+tools/check-all.sh: @/src/src/titles/halo/routines.txt
+# D2 step 1: the same title on the PC (gamerun), base vs marker ibr
+tools/check-all.sh: --state "$G/halo-st2970" --bmarkers ibr
