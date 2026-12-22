@@ -82,7 +82,7 @@ const XmvSite &xmv_site();
 size_t xmv_decode_desc(const XmvSite &s, BinkRead rd, void *ctx, jit::NativeDesc out[1]);
 uint32_t native_xmv_decode(Cpu &c, uint32_t budget);
 constexpr uint32_t XMV_DECODE_CHARGE = 2000;
-constexpr uint32_t XMV_CTX_PRIVATE[4][2] = {{0x114, 0x118}, {0x160, 0x178}, {0x220, 0x1610}, {0x1620, 0x1710}};  // [lo, hi)
+constexpr uint32_t XMV_CTX_PRIVATE[4][2] = {{0x114, 0x118}, {0x160, 0x1f0}, {0x220, 0x1610}, {0x1620, 0x1710}};  // [lo, hi)
 constexpr uint32_t XMV_CTX_PRIVATE_END = 0x1710;
 // the decode's bit reader at the context's head: +0 the cache, +4 its bit count, +8 the position (XMV_CTX_DATA). The
 // player sets them to 0, 0 and the packet before every decode (measured at every frame); the decode leaves the
