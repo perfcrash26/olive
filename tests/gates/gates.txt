@@ -19,8 +19,8 @@ smc               xbe  smc.xbe                100   fs=smc exit=0 log="smc: SMC 
 threads           xbe  threads.xbe            500   exit=0 log="threads: shared 2719200 order 718c3de9 codes 123" log="threads: spin 0ccba7c0 88766e60 e4c23500 0b2efba0" log="threads: DONE"
 # phase C (NV2A, software renderer): pbkit pusher + software methods + clears, vertex programs, rasterizer,
 # combiners; mesh adds indexed draws, a linear texture with bilinear filtering, lighting and the depth test
-triangle          xbe  triangle.xbe           600   hash@30=b79e6acb
-mesh              xbe  mesh.xbe               1500  hash@60=79aa4dbd
+triangle          xbe  triangle.xbe           600   hash@30=b79e6acb fliphash@5=1d55f9e9
+mesh              xbe  mesh.xbe               1500  hash@60=79aa4dbd fliphash@5=6b0109d1
 # phase D: USB OHCI + XID gamepad on port 1; buttons held from vblank 60 must show on the sample's screen
 sdl_gamecontroller xbe sdl_gamecontroller.xbe 3000 press@60=A+START+UP+RT hash@100=2fac3b85
 # phase D: AC97 PCM out plays nxdk.wav (hash = the WAV data itself, computed independently)

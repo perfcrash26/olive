@@ -19,6 +19,8 @@
 #include "jit/x87/fast.h"
 #include "cpu/x86_decode.h"
 #include "cpu/x86_interp.h"
+#include "cpu/x86_cpu_eq.h"
+#include "fastmem_window.h"
 
 static const uint32_t RAM = 16u << 20, CODE_AT = 0x100000, DATA_LO = 0x400000, DATA_HI = 0xC00000;
 static uint32_t rs = 1;
@@ -46,69 +48,9 @@ static bool usable(const uint8_t *b, unsigned len)
     return true;
 }
 
-// OLIVE_FUZZ_VIEWS (H1): the JIT's RAM is a memfd seen through a 256 MB fastmem window with the window views
-// (virtual view at +0 with [VLO, VHI) on RAM VRAM, the physical view at +0x08000000); unmapped window accesses
-// fault, and this handler resumes them in the access's slow path, as the console's DSI handler does
-static const uint32_t VLO = 0x400000, VHI = 0x600000, VRAM = 0xA00000;
-static x86::jit::Jit *g_fz_jit;
-static uint8_t *g_fz_win;
-static void fz_segv(int, siginfo_t *si, void *uc)
-{
-    ucontext_t *u = (ucontext_t *)uc;
-    unsigned long *gr = (unsigned long *)u->uc_mcontext.uc_regs->gregs;
-    const uint32_t stub = g_fz_jit ? g_fz_jit->fault_stub((uint32_t)gr[32]) : 0;  // PT_NIP
-    if (!stub) {
-        fprintf(stderr, "fuzz views: a fault outside a fastmem site: pc %08lx insn %08x prev %08x %08x addr %p (window %p, code %d)\n", gr[32], *(uint32_t *)gr[32], ((uint32_t *)gr[32])[-2], ((uint32_t *)gr[32])[-1], si->si_addr,
-                (void *)g_fz_win, g_fz_jit ? (int)g_fz_jit->in_code((uint32_t)gr[32]) : -1);
-        fflush(stdout);
-        _exit(3);
-    }
-    g_fz_jit->note_fault((uint32_t)gr[32]);  // as the console's DSI handler: hot sites get patched
-    gr[32] = stub;
-}
-static uint8_t *views_setup(x86::jit::Jit &jit, bool views)
-{
-    const int fd = memfd_create("olive-ram", 0);
-    if (fd < 0 || ftruncate(fd, RAM) != 0) return nullptr;
-    uint8_t *heap = (uint8_t *)mmap(nullptr, RAM, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-    uint8_t *win = (uint8_t *)mmap(nullptr, 0x10000000u, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_NORESERVE, -1, 0);
-    if (heap == MAP_FAILED || win == MAP_FAILED) return nullptr;
-    const int rw = PROT_READ | PROT_WRITE, fl = MAP_SHARED | MAP_FIXED;
-    if (mmap(win, RAM, rw, fl, fd, 0) == MAP_FAILED) return nullptr;
-    if (views && (mmap(win + VLO, VHI - VLO, rw, fl, fd, VRAM) == MAP_FAILED || mmap(win + 0x08000000u, RAM, rw, fl, fd, 0) == MAP_FAILED))
-        return nullptr;
-    struct sigaction sa;
-    memset(&sa, 0, sizeof sa);
-    sa.sa_sigaction = fz_segv;
-    sa.sa_flags = SA_SIGINFO | SA_NODEFER;
-    sigaction(SIGSEGV, &sa, nullptr);
-    sigaction(SIGBUS, &sa, nullptr);
-    g_fz_jit = &jit;
-    g_fz_win = win;
-    return heap;
-}
+// OLIVE_FUZZ_VIEWS (H1) / OLIVE_FUZZ_FASTMEM: the console's fastmem window (fastmem_window.h)
+static const uint32_t VLO = FW_VLO, VHI = FW_VHI, VRAM = FW_VRAM;
 
-// field by field (the F80 registers have padding)
-static bool fpu_eq(const x86::Fpu &a, const x86::Fpu &b, char *why, size_t n)
-{
-    for (int i = 0; i < 8; i++)
-        if (a.st[i].sig != b.st[i].sig || a.st[i].se != b.st[i].se) {
-            snprintf(why, n, "st phys %d %04x:%016llx / %04x:%016llx", i, a.st[i].se, (unsigned long long)a.st[i].sig,
-                     b.st[i].se, (unsigned long long)b.st[i].sig);
-            return false;
-        }
-    if (a.cw != b.cw || a.sw != b.sw || a.top != b.top || a.empty != b.empty) {
-        snprintf(why, n, "cw %04x/%04x sw %04x/%04x top %u/%u empty %02x/%02x", a.cw, b.cw, a.sw, b.sw, a.top, b.top,
-                 a.empty, b.empty);
-        return false;
-    }
-    if (a.fop != b.fop || a.fcs != b.fcs || a.fds != b.fds || a.fip != b.fip || a.fdp != b.fdp) {
-        snprintf(why, n, "fop %03x/%03x fip %08x/%08x fdp %08x/%08x fcs %x/%x fds %x/%x", a.fop, b.fop, a.fip, b.fip,
-                 a.fdp, b.fdp, a.fcs, b.fcs, a.fds, b.fds);
-        return false;
-    }
-    return true;
-}
 
 int main(int argc, char **argv)
 {
@@ -152,6 +94,7 @@ int main(int argc, char **argv)
     }
     // OLIVE_FUZZ_X87=1: x87 instructions only, data words that are floats, the 53-bit control word: the JIT's x87 runs
     const bool x87_mode = getenv("OLIVE_FUZZ_X87") != nullptr;
+    const bool stale_mode = getenv("OLIVE_FUZZ_STALE") != nullptr;
     const long only = getenv("OLIVE_FUZZ_ONLY") ? atol(getenv("OLIVE_FUZZ_ONLY")) : -1;
     // OLIVE_FUZZ_MIX=1 (with X87): also the integer forms block runs hold, 3 picks in 8; OLIVE_FUZZ_COVER=1: the
     // coverage forms (compares, fnstsw ax, sahf, fild / fist(p)) 2 picks in 8
@@ -404,7 +347,7 @@ int main(int argc, char **argv)
     const bool views = getenv("OLIVE_FUZZ_VIEWS") != nullptr, fm = views || getenv("OLIVE_FUZZ_FASTMEM") != nullptr;
     static x86::jit::Jit jit;
     uint8_t *ram_b = ram_b_buf;
-    if (fm && !(ram_b = views_setup(jit, views))) { fprintf(stderr, "fuzz: memfd window setup failed\n"); return 2; }
+    if (fm && !(ram_b = fastmem_window(jit, RAM, views))) { fprintf(stderr, "fuzz: memfd window setup failed\n"); return 2; }
     x86::Memory ma, mb;
     ma.map(0, RAM, ram_a);
     ma.map(0x80000000u, RAM, ram_a);  // the RAM mirror, as on the Xbox (the JIT's fast path assumes it)
@@ -412,11 +355,18 @@ int main(int argc, char **argv)
     mb.map(0x80000000u, RAM, ram_b);
     if (views) ma.map_front(VLO, VHI - VLO, ram_a + VRAM), mb.map_front(VLO, VHI - VLO, ram_b + VRAM);
     if (!jit.init(mb, ram_b, 0, RAM, 8u << 20)) { fprintf(stderr, "jit init failed\n"); return 2; }
-    if (fm) jit.set_rram(g_fz_win);  // after init (init points RRAM at the heap)
+    if (fm) jit.set_rram(g_fw_win);  // after init (init points RRAM at the heap)
+    if (getenv("OLIVE_FUZZ_PROTECT") && !jit.set_code_protect(fw_no_protect, nullptr)) { fprintf(stderr, "fuzz: code protection refused\n"); return 2; }
+    if (jit.fm_direct) jit.mirror_hot = 1;  // (one run of a block is enough to find its mirror loads)
+    // OLIVE_FUZZ_IR: every block is a hot function entry, compiled as a unit through the IR backend (OLIVE_FUNIT=2);
+    // more branches (more basic blocks). With OLIVE_FUNIT_STRESS: its stress modes
+    const bool ir_mode = getenv("OLIVE_FUZZ_IR") != nullptr;
+    if (ir_mode) jit.funit = jit.funit_ir = true;
     if (views) {
         if (!jit.set_views(VLO, VHI, VRAM)) { fprintf(stderr, "fuzz views: set_views refused\n"); return 2; }
         printf("fuzz: window views on (virtual %06x-%06x on RAM %06x, the mirror through the physical view)\n", VLO, VHI, VRAM);
     }
+    unsigned long again = 0, nkept = 0;
     long fails = 0, jit_insns = 0, complete = 0, aliased = 0;
     for (long it = 0; it < iters; it++) {
         // memory: random data, the block, ud2
@@ -456,11 +406,16 @@ int main(int argc, char **argv)
             }
             else seq.push_back(&pool[rnd() % pool.size()]);
         }
+        bool skipped = false;  // the branch before skips this instruction: none here (it would land inside one)
         for (unsigned i = 0; i < k; i++) {
             // sometimes a forward branch over the next instruction (jcc rel8, jmp rel8 or jcc rel32): splits the
             // run into linked blocks and exercises flag liveness across exits
-            if (branches && i + 1 < k && rnd() % 5 == 0) {
-                const unsigned skip = (unsigned)seq[i + 1]->size(), kind = rnd() % 4;
+            const bool br_here = !skipped && branches && i + 1 < k && (rnd() % (ir_mode ? 3 : 5) == 0 || (ir_mode && i == 0));  // IR: at least one
+            skipped = br_here && ir_mode;  // (the old mode keeps its sequence: its seeds stay comparable)
+            if (br_here) {
+                // the branch goes before seq[i] and skips it (the old mode used seq[i + 1]'s length, landing inside or
+                // past an instruction: kept so its seeds stay comparable; the IR mode needs whole functions)
+                const unsigned skip = (unsigned)seq[ir_mode ? i : i + 1]->size(), kind = rnd() % 4;
                 if (kind == 0) { tmpl[pc++] = 0xEB; tmpl[pc++] = (uint8_t)skip; }
                 else if (kind == 1) { tmpl[pc++] = 0x0F; tmpl[pc++] = (uint8_t)(0x80 + rnd() % 16); uint32_t r = skip; memcpy(tmpl + pc, &r, 4); pc += 4; }
                 else { tmpl[pc++] = (uint8_t)(0x70 + rnd() % 16); tmpl[pc++] = (uint8_t)skip; }
@@ -561,7 +516,36 @@ int main(int argc, char **argv)
             if (a.fault != x86::Fault::None) break;
         }
         // JIT
-        jit.flush_all();
+        // unmasked: a third of the blocks as they are (loads and stores that meet the mirror fault and resume); for the
+        // others a first run from the same state. again: its loads are masked when compiled for the compared run; kept:
+        // the compared run is on the first one's code (its faulted stores patched), when that run left the code alone
+        bool kept = false;
+        if (fm) jit.forget_faults();
+        if (jit.fm_direct) {
+            if (it % 3) {
+                jit.flush_all();
+                if (ir_mode) jit.fu_refused_.clear(), jit.fu_hot_.insert(CODE_AT);
+                x86::Cpu b1 = b;
+                jit.run(b1, 200);
+                kept = it % 3 == 2 && b1.eip == pc && !memcmp(ram_b + CODE_AT, tmpl + CODE_AT, pc + 2 - CODE_AT);
+                if (!kept) jit.patch_hot_sites();
+                again += jit.masked_again(), nkept += kept;
+                memcpy(ram_b, tmpl, RAM);
+            }
+        }
+        if (!kept) jit.flush_all();
+        if (ir_mode && !kept) {
+            jit.fu_refused_.clear();
+            if (jit.fu_async && jit.funit_ir) {  // step 5b: the worker's path
+                // OLIVE_FUZZ_STALE: every other request copies a padding byte past the terminator (inside the copied
+                // range, never decoded) that changes back before the run: install must find it stale, keep tier 1
+                const bool stale = stale_mode && (it & 1);
+                if (stale) ram_b[pc + 6] ^= 0x5A;
+                jit.fu_request_wait(b, CODE_AT);
+                if (stale) ram_b[pc + 6] ^= 0x5A;
+            }
+            else jit.fu_hot_.insert(CODE_AT);
+        }
         long nb = (long)jit.run(b, 200);
         jit_insns += (long)jit.stats.insns;
         char why[200] = "";
@@ -657,7 +641,18 @@ int main(int argc, char **argv)
         (void)jit_insns;
     }
     if (fm) printf("FUZZ fastmem: %ld blocks where the interpreter faulted on an address the window aliases to RAM (not compared)\n", aliased);
+    if (jit.fm_direct) printf("FUZZ nomask: %lu mirror faults, %lu loads masked again, %lu blocks run twice on the same code (%llu stores patched)\n", g_fw_mirror_faults, again, nkept,
+                              (unsigned long long)jit.stats.store_patches);
     printf("FUZZ %ld blocks (%ld ran to the end), %ld differ\n", iters, complete, fails);
+    if (ir_mode)
+        printf("FUZZ ir: %llu units compiled (%llu instructions); refused: hook %u lift %u promote %u lower %u backend %u alloc %u emit %u decode %u; "
+               "not units %llu\n", (unsigned long long)jit.stats.unit_ir, (unsigned long long)jit.stats.unit_ir_insns, jit.stats.unit_ir_why[0],
+               jit.stats.unit_ir_why[1], jit.stats.unit_ir_why[2], jit.stats.unit_ir_why[3], jit.stats.unit_ir_why[4], jit.stats.unit_ir_why[5],
+               jit.stats.unit_ir_why[6], jit.stats.unit_ir_why[7], (unsigned long long)jit.stats.unit_refused);
+    if (ir_mode)
+        if (jit.fu_async) printf("FUZZ ir async (mode %d): installed %llu, stale %llu\n", jit.fu_async, (unsigned long long)jit.stats.unit_async, (unsigned long long)jit.stats.unit_stale);
+        printf("FUZZ ir: not units: truncated %u, one block %u, too long %u, code room %u, one block ran %u, compile failed %u\n", jit.stats.unit_why[0],
+               jit.stats.unit_why[1], jit.stats.unit_why[2], jit.stats.unit_why[3], jit.stats.unit_why[4], jit.stats.unit_why[5]);
     printf("FUZZ x87 runs: %llu compiled (%llu instructions), commits %llu, bails %llu, prologue refusals %llu\n",
            (unsigned long long)jit.stats.x87_runs, (unsigned long long)jit.stats.x87_run_insns, (unsigned long long)x86::jit::g_x87_run_stats[0],
            (unsigned long long)x86::jit::g_x87_run_stats[1], (unsigned long long)x86::jit::g_x87_run_stats[2]);

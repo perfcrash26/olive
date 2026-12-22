@@ -233,6 +233,143 @@ int main()
         snprintf(what, sizeof what, "K1 loop fast walk exact (case %d)", kind);
         check(out[0] == out[1] && pos[0] == pos[1] && !out[0].empty() && crossed > 0, what, (double)crossed, 1);
     }
+    // 8. A1 golden: a mixed workload (PCM 8 / 16 / 24-bit, ADPCM, stereo, loops with a loop point, one-shots, streams
+    // over two SSLs, 3D voices with HRTF submixes, a multipass voice, envelopes, release, pause, pitch changes, sample
+    // data rewritten while playing), rendered inline and through a delayed hand-off (the core-0 path: jobs rendered 8
+    // frames later from their captured bytes). The hash covers every output sample and, after every frame, the voice
+    // structs, the notifiers and the interrupt status: the guest-visible state. Golden values from the code before A1;
+    // any A1 change to the walk, the capture or the voice lookup must keep both
+    {
+        auto workload = [](bool delayed) -> uint32_t {
+            static Machine mm[2];
+            Machine &m = mm[delayed];
+            setup(m);
+            m.apu.split = true;
+            std::vector<std::vector<olive::Apu::VoiceJob>> queue;
+            std::vector<int16_t> late;
+            if (delayed)
+                m.apu.handoff = [&](std::vector<olive::Apu::VoiceJob> &j) {
+                    queue.emplace_back();
+                    queue.back().swap(j);
+                    if (queue.size() > 8) {
+                        m.apu.render_frame(queue.front(), &late);
+                        queue.erase(queue.begin());
+                    }
+                    return true;
+                };
+            constexpr uint32_t SSL = 0x220000;
+            m.apu.write(APU + 0x2034, 4, SSL);  // VPSSLADDR
+            for (uint32_t pg = 0; pg < 64; pg++) {  // buffer pages out of order (page p -> DATA + (7p mod 64) pages): a
+                method(m, 0x804, pg);                // capture run that crosses a page must look the next one up
+                method(m, 0x808, DATA + ((pg * 7) % 64) * 4096);
+            }
+            uint32_t seed = 12345;
+            auto rnd = [&]() { return seed = seed * 1103515245u + 12345u, seed >> 8; };
+            // sample data: 64 pages of mixed content
+            for (uint32_t i = 0; i < 64 * 4096 / 2; i++)
+                wr16(m, DATA + 2 * i, (int16_t)lrint(9000 * sin(i / 7.3) + 4000 * sin(i / 1.9) + (int)(rnd() % 600) - 300));
+            std::vector<int16_t> pcm(64 * 40);
+            for (size_t i = 0; i < pcm.size(); i++) pcm[i] = (int16_t)lrint(11000 * sin(2 * M_PI * i / 41.0));
+            adpcm_encode(m, DATA + 0x20000, pcm);  // page 32 on: ADPCM, 40 blocks
+            const uint32_t S16 = 1u << 30 | 1u << 28, U8 = 0u, S24 = 3u << 30 | 2u << 28, ADP = 2u << 30, LOOP = 1u << 25,
+                           STEREO = 1u << 27;
+            struct V { uint32_t v, fmt, ebo; int16_t pitch; uint32_t env, lfo, ba, lbo, list; };
+            const V vs[] = {
+                {200, S16 | LOOP, 999, 0, 0, 0, 0, 0, 1},          {201, S16 | LOOP, 4000, -501, 0, 0, 0, 1777, 1},
+                {202, S16 | LOOP | STEREO, 3000, 777, 0, 0, 0, 100, 1}, {203, U8 | LOOP, 9000, -2048, 0, 0, 0, 0, 1},
+                {204, S24 | LOOP, 5000, 300, 0, 0, 0, 2500, 1},    {205, ADP | LOOP, 64 * 40 - 1, -1300, 0, 0, 0x20000, 0, 1},
+                {206, S16, 2500, 0, 0, 0, 0, 0, 1},                {207, S16, 1500, 2500, 0, 0, 0, 0, 1},
+                {208, ADP, 64 * 20 - 1, 900, 0, 0, 0x20000, 0, 1}, {209, S16 | LOOP, 20, 1234, 0, 0, 0, 5, 1},
+                {210, S16 | LOOP, 6000, -300, 1, 0, 0, 0, 1},      {211, S16 | LOOP, 6000, 100, 2, 12, 0, 0, 1},
+                {212, S16 | LOOP, 6000, -4096, 3, 0, 0, 0, 1},     {213, S16 | LOOP, 6000, 4095, 5, 7, 0, 0, 1},
+                {10, S16 | LOOP, 7000, 0, 0, 0, 0, 0, 2},          {11, ADP | LOOP, 64 * 40 - 1, 200, 0, 0, 0x20000, 64, 2},
+                {12, S16 | LOOP | STEREO, 2000, -800, 0, 5, 0, 0, 2},
+                {300, S16 | LOOP, 3500, 450, 2, 9, 0, 40, 1},     {1000, ADP | LOOP, 64 * 40 - 1, -600, 0, 0, 0x20000, 0, 1},
+            };
+            for (const V &x : vs) {
+                method(m, 0x2F8, x.v);
+                method(m, 0x308, 40 | 30 << 12);  // ENV0: attack 40, delay 30
+                method(m, 0x30C, 200u << 24 | 20 << 12 | 50);  // ENVA: sustain 200, hold 20, decay 50
+                start_voice(m, x.v, x.fmt, x.ebo, x.pitch, 0, x.lfo);
+                method(m, 0x2F8, x.v);
+                method(m, 0x3A0, x.ba);
+                method(m, 0x3A4, x.lbo);
+                method(m, 0x360, (uint32_t)(rnd() % 900) << 4 | (uint32_t)(rnd() % 900) << 20 | 0x000F000F);
+                if (x.list == 2) method(m, 0x120, 2u << 16 | 0xFFFF);  // 3D list
+                else method(m, 0x120, 1u << 16 | 0xFFFF);
+                method(m, 0x124, x.v | x.env << 28);  // again with its envelope (and list)
+            }
+            m.apu.write(VP + 0x2C0, 4, 0x03020100);  // HRTF submixes
+            m.apu.write(VP + 0x280, 4, 1);           // HRTF headroom
+            for (uint32_t b = 0; b < 32; b++) m.apu.write(VP + 0x200 + 4 * b, 4, b & 3);  // submix headrooms
+            // streams: SSL entries (phys, len | container << 16 | spb - 1 << 18 | stereo << 23)
+            auto ssl = [&](uint32_t e, uint32_t phys, uint32_t len, uint32_t ctl) {
+                uint8_t *p = m.phys_ptr(SSL + e * 8, 8);
+                for (int i = 0; i < 4; i++) p[i] = (uint8_t)(phys >> (8 * i)), p[4 + i] = (uint8_t)((len | ctl) >> (8 * i));
+            };
+            ssl(0, DATA + 0x1000, 700, 1u << 16), ssl(1, DATA + 0x3C00, 900, 1u << 16), ssl(2, DATA + 0x6000, 500, 1u << 16 | 1u << 23);
+            ssl(3, DATA + 0x20000, 64 * 10, 2u << 16), ssl(4, DATA + 0x20000 + 36 * 10, 64 * 12, 2u << 16);
+            for (uint32_t v : {220u, 221u}) {
+                method(m, 0x2F8, v);
+                method(m, 0x320, (v == 220 ? 0u : 3u) << 8 | 2);  // SSL A: two segments
+                method(m, 0x35C, (v == 220 ? 2u : 3u) << 8 | 1);  // SSL B: one
+                start_voice(m, v, (v == 220 ? S16 : ADP) | 1u << 24 | (v == 221 ? 1u << 23 : 0), 0, v == 220 ? 400 : -700);
+            }
+            // multipass: reads bin 5 (fed by voice 200's V1 routed there below)
+            method(m, 0x2F8, 230);
+            method(m, 0x300, 0 | 1 << 5 | 31 << 10 | 31 << 16 | 31 << 21 | 31 << 26);
+            method(m, 0x304, 1u << 21 | 5u << 16 | 31 | 31 << 5);
+            method(m, 0x360, 0x000F000F), method(m, 0x364, 0xFFFFFFFF), method(m, 0x368, 0xFFFFFFFF);
+            method(m, 0x120, 3u << 16 | 0xFFFF), method(m, 0x124, 230);
+            method(m, 0x2F8, 200), method(m, 0x300, 0 | 5 << 5 | 31 << 10 | 31 << 16 | 31 << 21 | 31 << 26);
+            uint32_t h = 2166136261u;
+            auto mixin = [&](const uint8_t *p, size_t n) { for (size_t i = 0; i < n; i++) h = (h ^ p[i]) * 16777619u; };
+            m.apu.out.clear();
+            for (unsigned f = 0; f < 3000; f++) {
+                if (f < 300 && f % 3 == 0) {  // an ADPCM voice started again on other data at the same block: its decode
+                    method(m, 0x2F8, 214);     // cache must go stale (the epoch)
+                    if (f == 0) start_voice(m, 214, ADP | LOOP, 64 * 40 - 1, -4096);
+                    method(m, 0x2F8, 214);
+                    method(m, 0x3A0, 0x20000 + (f / 3 % 2) * 36 * 7);
+                    method(m, 0x120, 1u << 16 | 0xFFFF), method(m, 0x124, 214);
+                }
+                if (f == 400) method(m, 0x12C, 211);                     // release
+                if (f == 500) method(m, 0x140, 210 | 1u << 18);           // pause
+                if (f == 700) method(m, 0x140, 210);                      // resume
+                if (f % 97 == 13) { method(m, 0x2F8, 201); method(m, 0x37C, (uint32_t)(uint16_t)(int16_t)((int)(rnd() % 6000) - 3000) << 16); }
+                if (f % 50 == 25)  // the game rewrites sample data while it plays (capture must see the frame-time bytes)
+                    for (uint32_t i = 0; i < 256; i++) wr16(m, DATA + ((rnd() % 0x6000) & ~1u), (int16_t)rnd());
+                if (f == 1200) { method(m, 0x2F8, 220); method(m, 0x320, 0u << 8 | 2); }  // refill SSL A
+                if (f == 1500) { method(m, 0x2F8, 221); method(m, 0x320, 3u << 8 | 2); }
+                if (f == 1800) for (const V &x : vs) if (x.list == 1 && x.v % 3 == 0) { method(m, 0x2F8, x.v); method(m, 0x124, x.v | 1u << 28); }
+                m.apu.frame();
+                mixin(m.phys_ptr(VOICES + 200 * 0x80, 0x80 * 31), 0x80 * 31);
+                mixin(m.phys_ptr(VOICES + 10 * 0x80, 0x80 * 3), 0x80 * 3);
+                mixin(m.phys_ptr(VOICES + 300 * 0x80, 0x80), 0x80), mixin(m.phys_ptr(VOICES + 1000 * 0x80, 0x80), 0x80);
+                mixin(m.phys_ptr(NOTIFY, 16 * 4 * 240), 16 * 4 * 240);
+                const uint32_t ists = m.apu.read(APU + 0x1000, 4);
+                mixin((const uint8_t *)&ists, 4);
+            }
+            if (delayed) {
+                for (auto &q : queue) m.apu.render_frame(q, &late);
+                m.apu.out = late;
+            }
+            mixin((const uint8_t *)m.apu.out.data(), m.apu.out.size() * 2);
+            printf("apu: golden %s: %zu samples, hash %08x, why %llu %llu %llu %llu %llu %llu %llu, cap jobs %llu miss %llu\n",
+                   delayed ? "delayed" : "inline", m.apu.out.size(), h, (unsigned long long)m.apu.gen_why[0],
+                   (unsigned long long)m.apu.gen_why[1], (unsigned long long)m.apu.gen_why[2], (unsigned long long)m.apu.gen_why[3],
+                   (unsigned long long)m.apu.gen_why[4], (unsigned long long)m.apu.gen_why[5], (unsigned long long)m.apu.gen_why[6],
+                   (unsigned long long)m.apu.cap_jobs, (unsigned long long)m.apu.cap_miss);
+            return h;
+        };
+        const uint32_t hi = workload(false), hd = workload(true);
+        const char *want = getenv("APU_GOLDEN");  // "inline delayed" (hex) to check; unset: the built-in values
+        uint32_t gi = 0, gd = 0;
+        if (want) sscanf(want, "%x %x", &gi, &gd);
+        else gi = 0x6a204bcd, gd = 0x6a204bcd;  // the code before A1 (12-21, funit 5453112)
+        check(hi == gi, "A1 golden: inline mix + guest state", hi, gi);
+        check(hd == gd, "A1 golden: delayed hand-off (captured bytes)", hd, gd);
+    }
     printf("apu: %s\n", fails ? "FAIL" : "PASS");
     return fails != 0;
 }

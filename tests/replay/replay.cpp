@@ -110,10 +110,14 @@ void cmp_fx(const uint8_t *nat, const uint8_t *ours, const x86::Cpu &cpu, char *
 
 void (*g_replay_engine)(x86::Cpu &) = nullptr;
 void (*g_replay_setup)(x86::Memory &, uint8_t *, uint32_t, uint32_t) = nullptr;
+uint8_t *(*g_replay_backing)(uint32_t, uint32_t) = nullptr;
 
 ReplayResult replay_vectors(const uint8_t *data, size_t size, void (*log)(const char *), int max_fail_logs)
 {
-    static uint8_t scr[SCR_SIZE], scr_pre[SCR_SIZE], code[CODE_SIZE];
+    static uint8_t scr_own[SCR_SIZE], scr_pre[SCR_SIZE], code_own[CODE_SIZE];
+    uint8_t *scr = g_replay_backing ? g_replay_backing(SCR, SCR_SIZE) : nullptr, *code = g_replay_backing ? g_replay_backing(CODE, CODE_SIZE) : nullptr;
+    if (!scr) scr = scr_own;
+    if (!code) code = code_own;
     static FormStat stats[1024];
     memset(stats, 0, sizeof stats);
     ReplayResult res{};
