@@ -41,6 +41,8 @@ out=$(tests/frameshot/run.sh 2>&1 | tail -1)  # D1d: the flip's colour surface k
 check "frameshot" "$out" "^FRAMESHOT: PASS"
 out=$(tests/pvideo/run.sh 2>&1 | tail -1)  # the video overlay registers (STOP releases the buffers; EnableOverlay(FALSE) ends)
 check "pvideo" "$out" "pvideo: PASS"
+out=$(tests/tile/run.sh 2>&1 | tail -1)  # the Wii U Menu tile: olive Exp# / olive Exp# diag / olive / a kit's own name
+check "tile" "$out" "tile: PASS"
 out=$(tests/indexring/run.sh 2>&1 | tail -1)  # D2: the host index ring (order, wrap, full, sequence, threads; TSan)
 check "indexring" "$out" "^INDEXRING: PASS"
 out=$(tests/ppc/run.sh encodings 2>&1 | tail -1)
