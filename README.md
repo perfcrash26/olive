@@ -58,6 +58,7 @@ Licences: [THIRD-PARTY-NOTICES](THIRD-PARTY-NOTICES.md).
 
 ## AI / Claude Disclosure
 
-olive was developed by perfcrash26 working with **Claude (Anthropic's AI coding assistant, via Claude Code)**.
+olive was developed by perfcrash26 working with **Claude (Anthropic's AI coding assistant, via Claude Code)**,
+model **Claude Opus 5.5** for every Exp so far (Exp1 to Exp6.1; each commit's Co-Authored-By trailer names it).
 Claude wrote and edited the code, ran the build-and-test cycles, and analyzed the profiling data; every change was
 directed and reviewed, and tested in an emulator and on real hardware.
