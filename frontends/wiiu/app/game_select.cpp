@@ -9,6 +9,7 @@
 #include "app/game_select.h"
 
 #include "app/app.h"
+#include "app/splash_text.h"
 
 #include "../../../third_party/roboto/font_roboto.h"
 
@@ -125,6 +126,34 @@ struct Canvas {
     }
 };
 
+// the splash (as the Citra port's): about 3 s before the menu, A skips it (an A held since the launch counts only once
+// released); text in splash_text.h
+void splash(Canvas &cv)
+{
+    using namespace olive::splash;
+    cv.clear();
+    for (const Line &l : lines(OLIVE_VERSION, OLIVE_COMMIT)) {
+        unsigned w = 0;
+        for (char c : l.text) w += c >= 32 && c < 127 ? font_glyphs[c - 32].advance : 0;
+        const uint32_t color = l.kind == TITLE ? ACCENT : l.kind == WARNING ? 0xF0785A : l.kind == HINT ? DIM : FG;
+        cv.text(w < W ? (W - w) / 2 : 0, l.y, l.text, color);
+    }
+    olive::GuestPad last = pad_wiiu::read();
+    // test kits: content file splashshot holds the splash 20 s, for the Cemu battery's screenshot (SHOT splash)
+    struct stat st;
+    const unsigned ms = stat("/vol/content/splashshot", &st) == 0 ? 20000 : 3000;
+    cv.show();
+    WHBLogPrint("[olive] SHOT splash");
+    const OSTime t0 = OSGetSystemTime();
+    while (WHBProcIsRunning() && OSTicksToMilliseconds(OSGetSystemTime() - t0) < ms) {
+        cv.show();
+        const olive::GuestPad p = pad_wiiu::read();
+        const bool a = p.analog[0] > 128 && last.analog[0] <= 128;
+        last = p;
+        if (a) break;
+    }
+}
+
 void header(Canvas &cv)
 {
     cv.clear();
@@ -146,6 +175,7 @@ bool game_select(std::string &folder_out, std::string &title_out)
     }
     WHBGfxInit();
     Canvas cv;
+    if (autosel.empty()) splash(cv);  // not in tests (autoselect)
     bool chosen = false;
     if (games.empty()) {
         while (WHBProcIsRunning()) {

@@ -13,5 +13,5 @@ IMG="${IMG:-olive-wiiu}"
 [[ "$IMG" == olive-wiiu ]] && "${D[@]}" build -q -t olive-wiiu docker >/dev/null
 CG=(); [[ -n "${CAFEGLSL_DIR:-}" ]] && CG=(-v "$(cd "$CAFEGLSL_DIR" && pwd):/cafeglsl:ro" -e CAFEGLSL_ROOT=/cafeglsl)
 "${D[@]}" run --rm -v "$PWD:/src:ro" -v "$CONTENT:/content:ro" -v "$OUT:/out" -e OUT=/out \
-  -e RELEASE="${RELEASE:-}" -e VERSION="${VERSION:-}" -e OPT="${OPT:-}" "${CG[@]}" "$IMG" \
+  -e RELEASE="${RELEASE:-}" -e VERSION="${VERSION:-}" -e OPT="${OPT:-}" -e COMMIT="${COMMIT:-$(git rev-parse --short=7 HEAD 2>/dev/null)$(git diff --quiet HEAD 2>/dev/null || echo -dirty)}" "${CG[@]}" "$IMG" \
   tools/build-app.sh "$APP" /content "$TITLE" "$NAME"

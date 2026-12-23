@@ -43,6 +43,8 @@ out=$(tests/pvideo/run.sh 2>&1 | tail -1)  # the video overlay registers (STOP r
 check "pvideo" "$out" "pvideo: PASS"
 out=$(tests/tile/run.sh 2>&1 | tail -1)  # the Wii U Menu tile: olive Exp# / olive Exp# diag / olive / a kit's own name
 check "tile" "$out" "tile: PASS"
+out=$(tests/splash/run.sh 2>&1 | tail -1)  # the splash text: version line (release / diag / dev), every line fits
+check "splash" "$out" "splash: PASS"
 out=$(tests/indexring/run.sh 2>&1 | tail -1)  # D2: the host index ring (order, wrap, full, sequence, threads; TSan)
 check "indexring" "$out" "^INDEXRING: PASS"
 out=$(tests/ppc/run.sh encodings 2>&1 | tail -1)
