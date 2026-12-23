@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Build a minimal static FFmpeg for olive and install it into $1 (inside the build image: docker/Dockerfile).
-# Only libavcodec (the `bink` video decoder; OLIVE_FFMPEG_DECODERS=bink,wmv2 adds the XMV one, +0.67 MB code and
-# +0.55 MB zeroed RAM in the app) and libavutil: no formats, filters, scalers, threads or programs.
+# Only libavcodec (the decoders in OLIVE_FFMPEG_DECODERS: the Dockerfile passes bink,wmv2; wmv2, the XMV one, adds
+# +0.67 MB code and +0.55 MB zeroed RAM in the app) and libavutil: no formats, filters, scalers, threads or programs.
 # The source tarball comes from the script's folder when present, else
 # from ffmpeg.org; either way its SHA-256 is checked.
 set -euo pipefail
