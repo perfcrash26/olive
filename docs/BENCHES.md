@@ -2,6 +2,13 @@
 
 Measured on a Wii U from save states. 100% = full speed. Runs repeat within half a point.
 
+## Exp6.1
+
+Speed as Exp6 (same frames): MvC2 97%, Halo 86%. Exp6.1 adds the XMV video fix:
+KOTOR's movies show their picture (they were black). With the native XMV decoder (marker `xmvnative`, off by
+default; the release build has FFmpeg's wmv2) KOTOR's intro reaches the same point 22% sooner and its trailer plays
+at ~24 fps (2-20 fps without). Bink as in Exp6: Halo's attract video 29.6 fps, PGR's boot video 29.9 fps.
+
 ## Exp6
 
 | Game | Speed | Scene | Notes |
@@ -33,6 +40,7 @@ longer route through the level.
 | Exp4 | 94% | 71% |
 | Exp5 | 96% | 72% |
 | Exp6 | 97% | 86% |
+| Exp6.1 | 97% | 86% |
 
 ## Routines and x87 operations (kit rt1, 2026-12-16)
 

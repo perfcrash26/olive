@@ -47,9 +47,13 @@ None of these were tested before Exp6; each needs a diag run or a frame capture 
   the picture (likely the emulator falling behind real time; not measured).
 - **KOTOR:** fixed after Exp6: the movie picture was black (RDTSC counted per guest thread, so the movie player's
   clock barely moved; PVIDEO STOP did not release the buffers). The trailer plays at ~24 fps with `xmvnative`
-  (needs a `bink,wmv2` image); without it the guest's own WMV2 decode stutters (2-20 fps).
+  (Exp6.1: the release build has FFmpeg's wmv2; turn it on in `kotor/markers.txt`); without it the guest's own WMV2
+  decode stutters (2-20 fps).
+- **HL2:** during the XMV loader video the screen stays black and the sound plays slowly (Exp6.1, with
+  `xmvnative`).
 - **Dead or Alive 3:** presses reach the game (console INPUT counters), but it runs at ~7 fps (~1 fps in a heavy
-  scene: CPU-side vertex work); whether START works on the PRESS START screen is not yet checked.
+  scene: CPU-side vertex work); whether START works on the PRESS START screen is not yet checked. Its attract
+  sequence plays silent (no audio samples above zero in the Exp6.1 battery).
 - **Halo:** besides the half-screen fills (Rendering), the slow scene after the Cortana scene stays at ~9 fps.
 
 ## Rendering
